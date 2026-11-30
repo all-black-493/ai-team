@@ -17,43 +17,51 @@ import {
   knowledgeRetrievals,
   memoryRetrievals,
   sandboxEvents,
+  sandboxes,
   botMemories,
 } from "@/db/schema"
-import {
-  SANDBOX_DEFAULTS,
-  SANDBOX_RATES,
-  SANDBOX_SIZE,
-} from "@/lib/sandbox-policy"
+import { SANDBOX_DEFAULTS, hourlyCost } from "@/lib/sandbox-policy"
 
 const WINDOW_DAYS = 30
 
 const ratio = (part: number, whole: number) => (whole > 0 ? part / whole : null)
 
-// Sandbox running hours, from the times each was in use: a run of activity
-// keeps it up, and it stops itself once idle for its auto-stop minutes.
-function runningHours(
-  events: { sandboxId: string; at: Date; autoStopMinutes: number }[]
+// Sandbox running hours and what they cost, from the times each was in use:
+// a run of activity keeps it up, and it stops itself once idle for its
+// auto-stop minutes.
+function runningTime(
+  events: {
+    sandboxId: string
+    at: Date
+    autoStopMinutes: number
+    cpu: number
+    memory: number
+  }[]
 ) {
   const bySandbox = Map.groupBy(events, (event) => event.sandboxId)
   let hours = 0
+  let cost = 0
   for (const list of bySandbox.values()) {
     const times = list
       .map((event) => event.at.getTime())
       .toSorted((a, b) => a - b)
     const idle =
       (list[0]?.autoStopMinutes ?? SANDBOX_DEFAULTS.autoStopMinutes) * 60_000
+    let own = 0
     let start = times[0]
     let last = times[0]
     for (const time of times.slice(1)) {
       if (time - last > idle) {
-        hours += (last - start + idle) / 3_600_000
+        own += (last - start + idle) / 3_600_000
         start = time
       }
       last = time
     }
-    if (start !== undefined) hours += (last - start + idle) / 3_600_000
+    if (start !== undefined) own += (last - start + idle) / 3_600_000
+    hours += own
+    cost += own * hourlyCost(list[0] ?? { cpu: 1, memory: 1 })
   }
-  return hours
+  return { hours, cost }
 }
 
 export async function getMetrics() {
@@ -157,14 +165,16 @@ export async function getMetrics() {
       sandboxId: sandboxEvents.sandboxId,
       at: sandboxEvents.createdAt,
       autoStopMinutes:
-        sql<number>`coalesce(${bots.autoStopMinutes}, ${SANDBOX_DEFAULTS.autoStopMinutes})`.mapWith(
+        sql<number>`coalesce(${sandboxes.autoStopMinutes}, ${SANDBOX_DEFAULTS.autoStopMinutes})`.mapWith(
           Number
         ),
+      cpu: sql<number>`coalesce(${sandboxes.cpu}, 1)`.mapWith(Number),
+      memory: sql<number>`coalesce(${sandboxes.memory}, 1)`.mapWith(Number),
     })
     .from(sandboxEvents)
-    .leftJoin(bots, eq(bots.id, sandboxEvents.botId))
+    .leftJoin(sandboxes, eq(sandboxes.daytonaId, sandboxEvents.sandboxId))
     .where(and(events, eq(sandboxEvents.ok, true)))
-  const hours = runningHours(activity)
+  const { hours, cost } = runningTime(activity)
 
   const ownBots = db
     .select({ id: bots.id })
@@ -312,10 +322,7 @@ export async function getMetrics() {
       calls: sandboxStats.calls,
       errorRate: ratio(sandboxStats.errors, sandboxStats.calls),
       runningHours: hours,
-      cost:
-        hours *
-        (SANDBOX_SIZE.vcpu * SANDBOX_RATES.vcpuHour +
-          SANDBOX_SIZE.memoryGiB * SANDBOX_RATES.memoryGiBHour),
+      cost,
     },
     context: {
       summaries: summaries.count,

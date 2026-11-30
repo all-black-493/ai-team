@@ -1,3 +1,4 @@
+import { sandboxColumns, workSandbox } from "@/chats/sandboxes"
 import { db } from "@/db"
 
 // These aren't scoped to a user, so callers check who's asking first. There's
@@ -10,9 +11,6 @@ const botColumns = {
   job: true,
   instructions: true,
   model: true,
-  sandboxId: true,
-  desktopUrl: true,
-  desktopUrlExpiresAt: true,
 } as const
 
 // One of a chat's bots: the one with `botId`, which has to be a member, or
@@ -25,7 +23,13 @@ export async function getChatBot(chatId: string, botId?: string) {
         : eq(members.chatId, chatId),
     orderBy: (members, { asc }) => [asc(members.joinedAt)],
     columns: {},
-    with: { bot: { columns: botColumns } },
+    with: {
+      bot: {
+        columns: botColumns,
+        with: { sandbox: { columns: sandboxColumns } },
+      },
+      sandbox: { columns: sandboxColumns },
+    },
   })
   if (!member) {
     throw new Error(
@@ -34,5 +38,7 @@ export async function getChatBot(chatId: string, botId?: string) {
         : `Chat ${chatId} has no bot`
     )
   }
-  return member.bot
+  // The sandbox it works in during this chat: a group's shared one, or its
+  // own.
+  return { ...member.bot, sandbox: workSandbox(member, member.bot) }
 }

@@ -12,13 +12,14 @@ import { z } from "zod"
 import { attachmentPrefix, MAX_ATTACHMENT_BYTES } from "@/chats/attachments"
 import { getChatBot } from "@/chats/bot"
 import { db } from "@/db"
-import { bots, messageRatings, type MessageRating } from "@/db/schema"
+import { messageRatings, sandboxes, type MessageRating } from "@/db/schema"
 import { getChat } from "@/chats/queries"
 import {
   getStartedSandbox,
   signDesktopUrl,
-  startBotDesktop,
+  startSandboxDesktop,
 } from "@/lib/sandbox"
+import { SANDBOX_OS } from "@/lib/sandbox-os"
 import type { botChat } from "@/trigger/chat"
 
 const startSession = chat.createStartSessionAction<typeof botChat>("bot-chat")
@@ -86,12 +87,13 @@ export async function attachChatFile(
     throw new Error("File too large")
   }
 
-  // Throws for a bot that isn't in this chat.
-  const { sandboxId } = await getChatBot(chatId, botId)
-  if (!sandboxId) {
+  // Throws for a bot that isn't in this chat. In a group it's the sandbox
+  // the bot works in there, which it may share.
+  const bot = await getChatBot(chatId, botId)
+  if (!bot.sandbox) {
     throw new Error("This bot has no sandbox")
   }
-  const sandbox = await getStartedSandbox(sandboxId)
+  const sandbox = await getStartedSandbox(bot.sandbox.daytonaId)
   const home = (await sandbox.getUserHomeDir()) ?? "/home/daytona"
   // A prefix keeps two files with the same name apart.
   const name =
@@ -115,9 +117,11 @@ export async function attachChatFile(
 const DESKTOP_URL_SECONDS = 24 * 60 * 60
 const DESKTOP_URL_MARGIN_MS = 60 * 60 * 1000
 
-// One of the chat's bots' desktop, for the chat's desktop panel: starts it
-// if needed and returns a signed noVNC link. The link is kept on the bot and
-// reused, since Daytona's preview warning comes up once for each new link.
+// The desktop of the sandbox one of the chat's bots works in, for the
+// chat's desktop panel: starts it if needed and returns a signed noVNC link.
+// The link is kept on the sandbox and reused, since Daytona's preview
+// warning comes up once for each new link. Bots sharing a sandbox share its
+// desktop.
 export async function openChatDesktop(chatId: string, botId?: string) {
   const chat = await getChat(chatId)
   const wanted = z.string().min(1).optional().parse(botId)
@@ -127,30 +131,30 @@ export async function openChatDesktop(chatId: string, botId?: string) {
   if (!member) {
     throw new Error("Chat not found")
   }
-  const bot = await getChatBot(chatId, member.id)
-  if (!bot.sandboxId) {
-    throw new Error("This bot has no sandbox")
+  const { sandbox: row } = await getChatBot(chatId, member.id)
+  if (!row || !SANDBOX_OS[row.os].desktop) {
+    throw new Error("This bot's sandbox has no desktop")
   }
   const { userId } = await clerkAuth()
-  const sandbox = await startBotDesktop(bot.sandboxId, {
+  const sandbox = await startSandboxDesktop(row.daytonaId, {
     userId,
-    botId: bot.id,
+    botId: member.id,
   })
   if (
-    bot.desktopUrl &&
-    bot.desktopUrlExpiresAt &&
-    bot.desktopUrlExpiresAt.getTime() > Date.now() + DESKTOP_URL_MARGIN_MS
+    row.desktopUrl &&
+    row.desktopUrlExpiresAt &&
+    row.desktopUrlExpiresAt.getTime() > Date.now() + DESKTOP_URL_MARGIN_MS
   ) {
-    return bot.desktopUrl
+    return row.desktopUrl
   }
   const url = await signDesktopUrl(sandbox, DESKTOP_URL_SECONDS)
   await db
-    .update(bots)
+    .update(sandboxes)
     .set({
       desktopUrl: url,
       desktopUrlExpiresAt: new Date(Date.now() + DESKTOP_URL_SECONDS * 1000),
     })
-    .where(eq(bots.id, bot.id))
+    .where(eq(sandboxes.id, row.id))
   return url
 }
 

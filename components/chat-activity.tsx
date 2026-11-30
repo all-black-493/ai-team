@@ -16,16 +16,17 @@ import {
   BookmarkMinusIcon,
   BookmarkPlusIcon,
   BracesIcon,
-  ClipboardListIcon,
   BrainIcon,
+  ClipboardListIcon,
   CodeIcon,
+  DownloadIcon,
   EyeIcon,
   FilePenIcon,
   FilePlusIcon,
   FileTextIcon,
+  FlagIcon,
   FolderInputIcon,
   FolderOpenIcon,
-  FlagIcon,
   FolderPlusIcon,
   ForwardIcon,
   GavelIcon,
@@ -37,6 +38,7 @@ import {
   ImageIcon,
   KeyboardIcon,
   LandmarkIcon,
+  LibraryIcon,
   LinkIcon,
   ListChecksIcon,
   ListPlusIcon,
@@ -49,6 +51,8 @@ import {
   ScaleIcon,
   ScrollTextIcon,
   SearchIcon,
+  SendIcon,
+  ServerIcon,
   ShieldIcon,
   ShieldMinusIcon,
   ShieldPlusIcon,
@@ -62,7 +66,6 @@ import {
   UsersIcon,
   VoteIcon,
   WrenchIcon,
-  LibraryIcon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -435,6 +438,42 @@ const toolMeta: Record<string, ToolMeta> = {
     icon: LinkIcon,
     verbs: ["Sharing", "Shared", "Failed to share"],
     subject: (input) => `port ${field(input, "port")}`,
+  },
+  team_sandboxes: {
+    icon: ServerIcon,
+    verbs: ["Checking", "Checked", "Failed to check"],
+    subject: () => "the group's sandboxes",
+    detail: (output) =>
+      (
+        output as
+          | { sandboxes?: { name: string; system: string; bots: string[] }[] }
+          | undefined
+      )?.sandboxes
+        ?.map(
+          (sandbox) =>
+            `${sandbox.name} (${sandbox.system}): ${sandbox.bots.join(", ")}`
+        )
+        .join("\n"),
+  },
+  send_files: {
+    icon: SendIcon,
+    verbs: ["Sending", "Sent", "Failed to send"],
+    subject: (input) =>
+      `${field(input, "path")} to ${field(input, "to")}'s sandbox`,
+    detail: (output) => field(output, "copied") ?? field(output, "note"),
+  },
+  fetch_files: {
+    icon: DownloadIcon,
+    verbs: ["Fetching", "Fetched", "Failed to fetch"],
+    subject: (input) =>
+      `${field(input, "path")} from ${field(input, "from")}'s sandbox`,
+    detail: (output) => field(output, "copied") ?? field(output, "note"),
+  },
+  teammate_url: {
+    icon: LinkIcon,
+    verbs: ["Linking to", "Linked to", "Failed to link to"],
+    subject: (input) =>
+      `${field(input, "teammate")}'s port ${field(input, "port")}`,
   },
   mcp_list_tools: {
     icon: PlugIcon,

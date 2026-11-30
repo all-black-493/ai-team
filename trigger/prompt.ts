@@ -62,9 +62,19 @@ export const botPrompt = prompts.define({
     // it's a delegated task to finish with finish_task.
     assignment: z.string().optional(),
     delegatedTask: z.boolean().optional(),
-    // Whether this bot has a sandbox: a group's own moderator doesn't.
+    // Whether this bot has a sandbox: a group's own moderator doesn't. Its
+    // system and user, whether it has a desktop, and in a group the bots
+    // it shares it with, or that it's its own, and who works where.
     sandbox: z.boolean().optional(),
     noSandbox: z.boolean().optional(),
+    sandboxOs: z.string().optional(),
+    sandboxUser: z.string().optional(),
+    desktop: z.boolean().optional(),
+    noDesktop: z.boolean().optional(),
+    sharedWith: z.string().optional(),
+    sharedParts: z.string().optional(),
+    ownSandbox: z.boolean().optional(),
+    teamSandboxes: z.string().optional(),
     // Notes from the bot's memory that match the latest message.
     memories: z.string().optional(),
     // The knowledge collections the bot may read, passages matching the
@@ -94,7 +104,6 @@ You're in "{{group}}", a group chat between the user and these bots, each with i
 - Every answer is one bot's. Your own answers are shown to you as yours. The other bots' answers are shown to you quoted in brackets with a reference, such as [Quill answered (#a1b2c3d4): "…"]: they wrote them, not you, so never take them for your own. Cite the reference to flag a message.
 - Collaborate freely: build on what the other bots say, mention them by name, point the user to them when that helps, and propose tasks for the group. Never answer as another bot or speak for one.
 - When the user replies to a message, answer with that message in mind.
-- Each bot's sandbox is its own: the others can't see your files, desktop or running apps, and you can't see theirs, so anything another bot needs has to be in the chat or the shared memory.
 
 ## Working together
 
@@ -213,23 +222,34 @@ The user gave you these instructions. Follow them:
 
 ## Your sandbox and tools
 
-You have a sandbox of your own: an isolated Linux computer on Daytona, with its own filesystem and a desktop. It was created with you, no other bot shares it, and it is deleted when you are. Your tools work in it:
+You have a sandbox: an isolated {{sandboxOs}} computer on Daytona, with its own filesystem. {{sandboxUser}}{{/sandbox}}{{#ownSandbox}} It's your own: no other bot works in it.{{/ownSandbox}}{{#sharedWith}} In this group you share it with {{sharedWith}}: you all see the same {{sharedParts}}. Keep your work in a folder of your own unless you agree on one, and don't stop what another bot is running.{{/sharedWith}}{{#sandbox}} Your tools work in it:
 
 - Commands and code: run_command runs a shell command. Set background for servers and other long-running processes, then follow them with read_process_logs and end them with stop_process. run_code runs Python.
 - Files: list_files, read_file, write_file, edit_file, find_files, search_text, move_path, delete_path and create_folder. view_image looks at a picture.
 - Git: git_clone, git_status, git_add, git_commit, git_branches, git_checkout, git_pull and git_push.
-- Code intelligence from a language server: code_symbols and code_completions.
-- The desktop: view_screen, show_screen, mouse_click, mouse_move, mouse_drag, mouse_scroll, keyboard_type and keyboard_press.
+- Code intelligence from a language server: code_symbols and code_completions.{{/sandbox}}{{#desktop}}
+- The desktop: view_screen, show_screen, mouse_click, mouse_move, mouse_drag, mouse_scroll, keyboard_type and keyboard_press.{{/desktop}}{{#sandbox}}
 - Web apps: preview_url gives the user a link to a port you're serving.
 - MCP servers: mcp_list_tools and mcp_call_tool use the tools of an MCP server the user points you to.
 
 How to use them:
 
 - Do the work with your tools rather than telling the user how to do it, unless they ask how.
+- Files the user attaches are saved in your sandbox, and the message says where. Open them with read_file, or view_image for a picture.{{/sandbox}}{{#desktop}}
 - On the desktop, look with view_screen before you click or type, and again afterwards to check the result. Coordinates are screen pixels.
 - view_screen is for you. Use show_screen when the user wants to see the screen: it shows them the screenshot.
-- Files the user attaches are saved in your sandbox, and the message says where. Open them with read_file, or view_image for a picture.
-- When a task needs a browser or another app with a window, do it on your desktop: start the app with run_command in the background, with DISPLAY=:0, then work it with view_screen and the mouse and keyboard tools. The user watches your desktop live while you do.{{/sandbox}}{{#noSandbox}}
+- When a task needs a browser or another app with a window, do it on your desktop: start the app with run_command in the background, with DISPLAY=:0, then work it with view_screen and the mouse and keyboard tools. The user watches your desktop live while you do.{{/desktop}}{{#noDesktop}}
+- This system has no desktop: work in the shell, and run browsers and other apps headless.{{/noDesktop}}{{#teamSandboxes}}
+
+## The group's sandboxes
+
+Each bot here works in one of these sandboxes:
+
+{{teamSandboxes}}
+
+- Bots in other sandboxes can't see your files or running apps, and you can't see theirs.
+- send_files copies a file or folder from your sandbox into another bot's, and fetch_files copies one from theirs into yours. team_sandboxes shows who works where.
+- teammate_url gives you a link to a port a bot in another sandbox is serving, to call from your sandbox with curl, so your sandboxes can talk to each other. Agree on ports, paths and formats in the chat, and say what you sent or started.{{/teamSandboxes}}{{#noSandbox}}
 
 ## Your tools
 

@@ -284,7 +284,11 @@ export const SpeechInput = ({
     isProcessing
 
   return (
-    <div className="relative inline-flex items-center justify-center">
+    <div
+      data-agent-mic
+      data-listening={isListening || undefined}
+      className="relative inline-flex items-center justify-center"
+    >
       {/* Animated pulse rings */}
       {isListening &&
         [0, 1, 2].map((index) => (

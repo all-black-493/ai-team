@@ -6,15 +6,24 @@ import { desc, eq } from "drizzle-orm"
 
 import { loadLimits, spendOf } from "@/chats/budget-data"
 import { loadGroupState } from "@/chats/governance-data"
+import { sandboxColumns, workSandbox } from "@/chats/sandboxes"
 import { db } from "@/db"
-import { chatEvents, type MessageRating } from "@/db/schema"
+import {
+  chatEvents,
+  type MessageRating,
+  type SandboxRow,
+  type SandboxSettings,
+} from "@/db/schema"
 import { budgetOf } from "@/lib/budget"
+import { SANDBOX_OS } from "@/lib/sandbox-os"
 
 // One of the signed-in user's chats, or null when it doesn't exist, belongs to
 // someone else, or nobody is signed in. The user ID comes from the Clerk
 // session, never from a caller. `members` are its bots in the order they
-// joined, with their roles in a group, and whether the group owns them (its
-// moderator); `bot` is a direct chat's one bot, and null for a group.
+// joined, with their roles in a group, whether the group owns them (its
+// moderator), the sandbox each works in here, and the settings of each
+// one's own sandbox; `bot` is a direct chat's one bot, and null for a
+// group. `sandboxes` are the ones a group's bots share.
 export const getChat = cache(async (chatId: string) => {
   const { isAuthenticated, userId } = await auth()
   if (!isAuthenticated) return null
@@ -22,7 +31,7 @@ export const getChat = cache(async (chatId: string) => {
   const chat = await db.query.chats.findFirst({
     where: (chats, { and, eq }) =>
       and(eq(chats.id, chatId), eq(chats.userId, userId)),
-    columns: { id: true, kind: true, name: true },
+    columns: { id: true, kind: true, name: true, sandboxMode: true },
     with: {
       members: {
         orderBy: (members, { asc }) => [asc(members.joinedAt)],
@@ -38,30 +47,52 @@ export const getChat = cache(async (chatId: string) => {
               instructions: true,
               model: true,
               groupChatId: true,
-              sandboxId: true,
-              networkPolicy: true,
-              allowedDomains: true,
-              autoStopMinutes: true,
-              autoArchiveDays: true,
             },
+            with: { sandbox: { columns: ownSandboxColumns } },
           },
           // A bot's role in a group; direct chats don't use it.
           role: { columns: { id: true, kind: true, name: true } },
+          sandbox: { columns: sandboxColumns },
+        },
+      },
+      sandboxes: {
+        orderBy: (sandboxes, { asc }) => [asc(sandboxes.createdAt)],
+        columns: {
+          id: true,
+          name: true,
+          os: true,
+          cpu: true,
+          memory: true,
+          disk: true,
         },
       },
     },
   })
   if (!chat) return null
 
-  const { members: rows, ...rest } = chat
-  const members = rows.map(
-    ({ bot: { groupChatId, sandboxId, ...bot }, role }) => ({
+  const { members: rows, sandboxes, ...rest } = chat
+  const members = rows.map((membership) => {
+    const {
+      bot: { groupChatId, sandbox: own, ...bot },
+      role,
+    } = membership
+    const work = workSandbox(membership, { sandbox: own })
+    return {
       ...bot,
       role,
       groupOwned: groupChatId === chat.id,
-      hasSandbox: Boolean(sandboxId),
-    })
-  )
+      settings: own ? settingsOf(own) : null,
+      sandbox: work
+        ? {
+            id: work.id,
+            name: work.name,
+            os: work.os,
+            shared: work.groupChatId !== null,
+            desktop: SANDBOX_OS[work.os].desktop,
+          }
+        : null,
+    }
+  })
   const bot = chat.kind === "direct" ? (members[0] ?? null) : null
   // Direct chats have no name of their own; they show the bot's.
   return {
@@ -69,8 +100,32 @@ export const getChat = cache(async (chatId: string) => {
     title: chat.name ?? members[0]?.name ?? "Untitled chat",
     members,
     bot,
+    sandboxes,
   }
 })
+
+const ownSandboxColumns = {
+  ...sandboxColumns,
+  networkPolicy: true,
+  allowedDomains: true,
+  autoStopMinutes: true,
+  autoArchiveDays: true,
+} as const
+
+function settingsOf(
+  sandbox: Pick<SandboxRow, keyof SandboxSettings>
+): SandboxSettings {
+  return {
+    os: sandbox.os,
+    cpu: sandbox.cpu,
+    memory: sandbox.memory,
+    disk: sandbox.disk,
+    networkPolicy: sandbox.networkPolicy,
+    allowedDomains: sandbox.allowedDomains,
+    autoStopMinutes: sandbox.autoStopMinutes,
+    autoArchiveDays: sandbox.autoArchiveDays,
+  }
+}
 
 export type ChatWithBot = NonNullable<Awaited<ReturnType<typeof getChat>>>
 

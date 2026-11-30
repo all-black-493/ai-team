@@ -16,11 +16,14 @@ export const NETWORK_POLICIES = {
 
 export type NetworkPolicy = keyof typeof NETWORK_POLICIES
 
-// Daytona's list prices, in US dollars an hour, and a bot sandbox's size:
-// Daytona's default, 1 vCPU, 1 GiB of memory and 3 GiB of disk. Disk is
-// free up to 5 GiB, so a stopped sandbox costs nothing.
+// Daytona's list prices, in US dollars an hour. Disk is free up to 5 GiB, so
+// a stopped sandbox costs nothing.
 export const SANDBOX_RATES = { vcpuHour: 0.0504, memoryGiBHour: 0.0162 }
-export const SANDBOX_SIZE = { vcpu: 1, memoryGiB: 1 }
+
+// What a sandbox of this size costs an hour while it runs.
+export function hourlyCost({ cpu, memory }: { cpu: number; memory: number }) {
+  return cpu * SANDBOX_RATES.vcpuHour + memory * SANDBOX_RATES.memoryGiBHour
+}
 
 export function domainsOf(list: string | null | undefined) {
   return (list ?? "")

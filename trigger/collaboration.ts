@@ -53,6 +53,11 @@ import { languageModel, modelProviderOptions } from "@/trigger/models"
 import { botPrompt, groupInstructions, taskRef } from "@/trigger/prompt"
 import { createKnowledgeTools, knowledgeFor } from "@/trigger/knowledge-tools"
 import { createMemoryTools, type TurnRef } from "@/trigger/memory-tools"
+import {
+  createTeamTools,
+  describeTeam,
+  sandboxPrompt,
+} from "@/trigger/team-tools"
 import { createChatBotTools } from "@/trigger/tools"
 
 // What a turn's bots at work share: the summary of the conversation before
@@ -175,14 +180,18 @@ async function work({
   let finished: { done: boolean; summary: string } | undefined
   try {
     const record = await getChatBot(state.id, bot.id)
-    own = execution.child(bot.id, record.sandboxId)
+    own = execution.child(bot.id, record.sandbox?.daytonaId)
     const owner = { userId: state.userId, botId: bot.id }
     const sandboxTools: ToolSet =
-      record.sandboxId && can(bot, "use_sandbox")
-        ? createChatBotTools(state.id, bot.id, owner)
+      record.sandbox && can(bot, "use_sandbox")
+        ? createChatBotTools(state.id, bot.id, record.sandbox, owner)
         : {}
+    const placed = { id: bot.id, name: bot.name, sandbox: record.sandbox }
     const given: ToolSet = {
       ...sandboxTools,
+      ...(Object.keys(sandboxTools).length > 0
+        ? createTeamTools({ state, bot: placed, owner })
+        : {}),
       ...createMemoryTools({
         botId: bot.id,
         chatId: state.id,
@@ -230,8 +239,10 @@ async function work({
       autopilot: false,
       assignment: assignment.brief,
       delegatedTask: Boolean(taskId),
-      sandbox: hasSandbox,
-      noSandbox: !record.sandboxId,
+      ...(hasSandbox
+        ? sandboxPrompt(state, placed)
+        : { noSandbox: !record.sandbox }),
+      teamSandboxes: hasSandbox ? describeTeam(state, bot.id) : undefined,
       knowledgeAccess:
         knowledge.collections
           .map((collection) => `"${collection.name}"`)

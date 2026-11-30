@@ -36,6 +36,8 @@ ACTIONS = [
     "wave", "celebrate", "point", "alert", "sleep", "fail",
     "look", "yawn", "dance", "sit", "juggle", "kick", "highfive",
     "chat", "laugh", "held", "smile", "watch", "clap",
+    "listen", "count", "search", "peek", "run", "rps",
+    "rock", "paper", "scissors", "balance", "strain",
 ]
 
 
@@ -85,6 +87,9 @@ FACES |= {
     "lookR": EYES_OFF | {(5, 6): "k", (5, 7): "k", (10, 6): "k", (10, 7): "k"},
     "yawn": SHUT | patch(["mmmm", "mmmm"], 5, 9),
     "laugh": GRIN | patch(["mmmm", ".mm."], 5, 9),
+    "attentive": {(4, 5): "k", (9, 5): "k"} | patch(["mmmm"], 5, 9),
+    "peekL": EYES_OFF | {(3, 6): "k", (3, 7): "k", (8, 6): "k", (8, 7): "k"} | patch(["mmmm"], 5, 9),
+    "peekR": EYES_OFF | {(5, 6): "k", (5, 7): "k", (10, 6): "k", (10, 7): "k"} | patch(["mmmm"], 5, 9),
 }
 
 TORSO = {
@@ -129,6 +134,36 @@ ARM_UP_LEFT = [
 ARM_CLAP = [
     patch([".kkkkk..kkkkk.", ".kcccssssccck.", ".kkkkk..kkkkk."], 0, 12),
     patch([".kkkk....kkkk.", ".kccs....scck.", ".kkkk....kkkk."], 0, 12),
+]
+ARM_EAR = patch([".kk.", "kssk", "kssk", ".kck", ".kck", "kcck"], 11, 6)
+COVER_EYES = patch([
+    ".kkkk..kkkk.",
+    "kccss..sscck",
+    "kccss..sscck",
+    ".kkkk..kkkk.",
+    "kck......kck",
+    "kck......kck",
+    "kck......kck",
+], 1, 5)
+SHADE_EYES = patch([
+    ".kkkkkk.",
+    "kssssssk",
+    ".kkkkkck",
+    "......kck",
+    "......kck",
+    "......kck",
+    "......kck",
+    "......kck",
+    "......kck",
+    ".....kcck",
+], 6, 2)
+ARM_OUT_LEFT = [
+    patch(["..kkkkkk", "ksssccck", ".kkkkkkk"], -5, 12),
+    patch(["..kkkkkk", "ksssccck", ".kkkkkkk"], -5, 13),
+]
+ARM_OUT_RIGHT = [
+    patch(["kkkkkk..", "kcccsssk", "kkkkkkk."], 11, 12),
+    patch(["kkkkkk..", "kcccsssk", "kkkkkkk."], 11, 13),
 ]
 ARM_POINT = [
     patch(["kkkkkk..", "kcccsssk", "kkkkkkk."], 11, 12),
@@ -291,11 +326,23 @@ def ball(x, y):
 
 SPARK = patch([".y.", "yyy", ".y."], 15, 3)
 GLYPHS = {
+    "3": patch(["kkk", "..k", ".kk", "..k", "kkk"], 4, 1),
+    "2": patch(["kkk", "..k", "kkk", "k..", "kkk"], 4, 1),
+    "1": patch([".k.", "kk.", ".k.", ".k.", "kkk"], 4, 1),
+    "rock": patch([".kkk.", "kGGGk", "kGGGk", ".kkk."], 3, 2),
+    "paper": patch(["kkkkk", "kqqqk", "kqgqk", "kqqqk", "kkkkk"], 3, 1),
+    "scissors": patch(["k...k", ".k.k.", "..k..", ".k.k.", "kk.kk"], 3, 1),
     "?": patch([".kk.", "k..k", "..k.", "....", "..k."], 3, 1),
     "!": patch(["k", "k", "k", ".", "k"], 5, 1),
     "heart": patch([".r.r.", "rrrrr", ".rrr.", "..r.."], 3, 2),
     "note": patch(["..kk", "..k.", "..k.", "kkk.", "kk.."], 3, 1),
 }
+
+
+WAVES = [
+    patch([".n", "n.", "n.", "n.", ".n"], 14, 5),
+    patch([".n", "n.", "n.", "n.", ".n"], 14, 5) | patch(["..n", ".n.", "n..", "n..", "n..", ".n.", "..n"], 16, 4),
+]
 
 
 def speech(glyph):
@@ -439,6 +486,45 @@ ANIMATIONS = {
     ],
     "watch": [
         (frame(face="down"), 40), (frame(face="down", dy=1), 14), (frame(face="blink"), 6),
+    ],
+    "listen": [
+        (frame(face="attentive", torso="right_free", extras=[ARM_EAR, WAVES[0]]), 14),
+        (frame(face="attentive", torso="right_free", dy=1, extras=[ARM_EAR, WAVES[1]]), 14),
+        (frame(face="attentive", torso="right_free", extras=[ARM_EAR, WAVES[1]]), 12),
+        (frame(face="blink", torso="right_free", dy=1, extras=[ARM_EAR, WAVES[0]]), 8),
+    ],
+    "count": [
+        (frame(face="happy", torso="both_free", extras=[COVER_EYES, speech("3")]), 30),
+        (frame(face="happy", torso="both_free", dy=1, extras=[COVER_EYES, speech("2")]), 30),
+        (frame(face="happy", torso="both_free", extras=[COVER_EYES, speech("1")]), 30),
+    ],
+    "search": [
+        (frame(face="lookL", torso="right_free", extras=[SHADE_EYES]), 20),
+        (frame(face="lookR", torso="right_free", dy=-1, extras=[SHADE_EYES]), 20),
+    ],
+    "peek": [
+        (frame(face="peekL"), 26), (frame(face="peekR"), 26), (frame(face="blink"), 6),
+    ],
+    "run": [
+        (frame(face="happy", torso="right_free", legs="stepA", dy=-1, extras=[ARM_UP_RIGHT[0]]), 5),
+        (frame(face="happy", legs="tuck", dy=-2), 5),
+        (frame(face="happy", torso="left_free", legs="stepB", dy=-1, extras=[ARM_UP_LEFT[0]]), 5),
+        (frame(face="happy", legs="tuck", dy=-2), 5),
+    ],
+    "rps": [
+        (frame(face="attentive", torso="right_free", extras=[ARM_UP_RIGHT[0]]), 9),
+        (frame(face="attentive", dy=1), 9),
+    ],
+    "rock": [(frame(face="happy", torso="right_free", extras=[ARM_POINT[0], speech("rock")]), 60)],
+    "paper": [(frame(face="happy", torso="right_free", extras=[ARM_POINT[0], speech("paper")]), 60)],
+    "scissors": [(frame(face="happy", torso="right_free", extras=[ARM_POINT[0], speech("scissors")]), 60)],
+    "balance": [
+        (frame(face="wide", torso="both_free", dx=-1, extras=[ARM_OUT_LEFT[1], ARM_OUT_RIGHT[0]]), 12),
+        (frame(face="wide", torso="both_free", dx=1, extras=[ARM_OUT_LEFT[0], ARM_OUT_RIGHT[1]]), 12),
+    ],
+    "strain": [
+        (frame(face="dizzy", torso="both_free", dx=-1, extras=[ARM_UP_RIGHT[0], ARM_UP_LEFT[0]]), 6),
+        (frame(face="dizzy", torso="both_free", dx=1, extras=[ARM_UP_RIGHT[0], ARM_UP_LEFT[0]]), 6),
     ],
     "clap": [
         (frame(face="happy", torso="both_free", extras=[ARM_CLAP[0]]), 7),

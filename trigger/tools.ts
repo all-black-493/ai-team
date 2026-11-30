@@ -4,17 +4,32 @@ import { tool } from "ai"
 import { z } from "zod"
 
 import { getChatBot } from "@/chats/bot"
+import type { WorkSandbox } from "@/chats/sandboxes"
 import {
   getStartedSandbox,
   startDesktop,
   type SandboxOwner,
 } from "@/lib/sandbox"
+import { SANDBOX_OS } from "@/lib/sandbox-os"
 
 type BotSandbox = {
   getBot: () => Promise<{ name: string }>
   getSandbox: () => Promise<Sandbox>
   owner?: SandboxOwner
+  // Only Debian, Daytona's own image, has a desktop.
+  desktop?: boolean
 }
+
+const DESKTOP_TOOLS = new Set([
+  "view_screen",
+  "show_screen",
+  "mouse_click",
+  "mouse_move",
+  "mouse_drag",
+  "mouse_scroll",
+  "keyboard_type",
+  "keyboard_press",
+])
 
 // Long output is cut to its tail so one noisy command can't flood the model's
 // context or cross the chat stream's ~1 MiB per-chunk limit.
@@ -30,6 +45,42 @@ function clip(text: string) {
 
 function shellQuote(value: string) {
   return `'${value.replaceAll("'", `'\\''`)}'`
+}
+
+// A path for the shell, with a leading ~ left for it to expand.
+function shellPath(path: string) {
+  if (path === "~") return '"$HOME"'
+  if (path.startsWith("~/")) return `"$HOME"/${shellQuote(path.slice(2))}`
+  return shellQuote(path)
+}
+
+// Inputs that name a path in the sandbox. Daytona's file and git calls
+// take paths as they are, so a leading ~ would make a folder called ~.
+const PATH_INPUTS = ["path", "from", "to", "projectPath", "filePath"]
+
+async function expandHome(input: unknown, home: () => Promise<string>) {
+  if (!input || typeof input !== "object") return input
+  const entries = Object.entries(input)
+  if (
+    !entries.some(
+      ([key, value]) =>
+        PATH_INPUTS.includes(key) &&
+        typeof value === "string" &&
+        (value === "~" || value.startsWith("~/"))
+    )
+  ) {
+    return input
+  }
+  const dir = await home()
+  return Object.fromEntries(
+    entries.map(([key, value]) =>
+      PATH_INPUTS.includes(key) &&
+      typeof value === "string" &&
+      (value === "~" || value.startsWith("~/"))
+        ? [key, `${dir}${value.slice(1)}`]
+        : [key, value]
+    )
+  )
 }
 
 function sleep(ms: number) {
@@ -79,9 +130,45 @@ const gitAuth = {
   password: z.string().optional(),
 }
 
-// Everything a bot can do in its own Daytona sandbox: commands, code, files,
-// git, code intelligence, the desktop, preview links and MCP servers.
-export function createBotTools({ getBot, getSandbox, owner }: BotSandbox) {
+// Everything a bot can do in its Daytona sandbox: commands, code, files,
+// git, code intelligence, the desktop where there is one, preview links and
+// MCP servers.
+export function createBotTools({
+  getBot,
+  getSandbox,
+  owner,
+  desktop = true,
+}: BotSandbox) {
+  let home: Promise<string> | undefined
+  const homeDir = () =>
+    (home ??= getSandbox()
+      .then(async (sandbox) => (await sandbox.getUserHomeDir()) ?? "/root")
+      .catch((error) => {
+        home = undefined
+        throw error
+      }))
+  const tools = sandboxTools({ getBot, getSandbox, owner })
+  return Object.fromEntries(
+    Object.entries(tools)
+      .filter(([name]) => desktop || !DESKTOP_TOOLS.has(name))
+      .map(([name, item]) => {
+        const execute = item.execute as
+          ((input: unknown, options: unknown) => unknown) | undefined
+        // run_command streams, and expands its own working folder.
+        if (!execute || name === "run_command") return [name, item]
+        return [
+          name,
+          {
+            ...item,
+            execute: async (input: unknown, options: unknown) =>
+              execute(await expandHome(input, homeDir), options),
+          },
+        ]
+      })
+  ) as Partial<typeof tools>
+}
+
+function sandboxTools({ getBot, getSandbox, owner }: BotSandbox) {
   // The desktop starts the first time a turn needs it.
   let desktop: Promise<void> | undefined
   async function getComputer() {
@@ -135,7 +222,7 @@ export function createBotTools({ getBot, getSandbox, owner }: BotSandbox) {
         const { cmdId } = await sandbox.process.executeSessionCommand(
           sessionId,
           {
-            command: cwd ? `cd ${shellQuote(cwd)} && ${command}` : command,
+            command: cwd ? `cd ${shellPath(cwd)} && ${command}` : command,
             runAsync: true,
           }
         )
@@ -734,32 +821,30 @@ export function createBotTools({ getBot, getSandbox, owner }: BotSandbox) {
   }
 }
 
-// A chat bot's sandbox tools. The bot is loaded, and its sandbox started,
-// the first time a tool needs them. `botId` is the bot answering a turn or
-// working on an assignment; without it, the chat's first bot (a direct
-// chat's only one).
+// A chat bot's sandbox tools, in the sandbox it works in during this chat:
+// its own, or one its group shares. The bot is loaded, and the sandbox
+// started, the first time a tool needs them. `botId` is the bot answering a
+// turn or working on an assignment; without it, the chat's first bot (a
+// direct chat's only one).
 export function createChatBotTools(
   chatId: string,
   botId: string | undefined,
+  sandbox: WorkSandbox,
   owner: SandboxOwner = {}
 ) {
   let bot: ReturnType<typeof getChatBot> | undefined
-  let sandbox: Promise<Sandbox> | undefined
+  let started: Promise<Sandbox> | undefined
   const getBot = () => (bot ??= getChatBot(chatId, botId))
   return createBotTools({
     owner,
     getBot,
+    desktop: SANDBOX_OS[sandbox.os].desktop,
     getSandbox: () => {
-      sandbox ??= getBot()
-        .then(({ sandboxId }) => {
-          if (!sandboxId) throw new Error("You don't have a sandbox.")
-          return getStartedSandbox(sandboxId, owner)
-        })
-        .catch((error) => {
-          sandbox = undefined
-          throw error
-        })
-      return sandbox
+      started ??= getStartedSandbox(sandbox.daytonaId, owner).catch((error) => {
+        started = undefined
+        throw error
+      })
+      return started
     },
   })
 }

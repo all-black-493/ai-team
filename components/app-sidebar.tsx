@@ -7,6 +7,7 @@ import {
   ChartColumnIcon,
   LibraryIcon,
   LogInIcon,
+  ServerIcon,
   UserPlusIcon,
 } from "lucide-react"
 
@@ -14,6 +15,7 @@ import { ChatAvatar } from "@/components/chat-avatar"
 import { GroupChatAvatar } from "@/components/group-chat-avatar"
 import { SidebarBrandMenu } from "@/components/sidebar-brand-menu"
 import { SidebarSearch } from "@/components/sidebar-search"
+import { ThemeToggle } from "@/components/theme-toggle"
 import {
   Sidebar,
   SidebarContent,
@@ -77,6 +79,15 @@ export function AppSidebar() {
             </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton
+                render={<Link href="/sandboxes" />}
+                tooltip="Sandboxes"
+              >
+                <ServerIcon />
+                <span>Sandboxes</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
                 render={<Link href="/metrics" />}
                 tooltip="Metrics"
               >
@@ -92,6 +103,9 @@ export function AppSidebar() {
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
+          <SidebarMenuItem>
+            <ThemeToggle />
+          </SidebarMenuItem>
           <Suspense>
             <Show when="signed-out">
               <SidebarMenuItem>

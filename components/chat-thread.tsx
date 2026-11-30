@@ -21,14 +21,7 @@ import {
   type UIMessage,
   type UIMessageChunk,
 } from "ai"
-import {
-  FileIcon,
-  FlagIcon,
-  PersonStandingIcon,
-  PlaneIcon,
-  ReplyIcon,
-  XIcon,
-} from "lucide-react"
+import { FileIcon, FlagIcon, PlaneIcon, ReplyIcon, XIcon } from "lucide-react"
 
 import { setBotModel } from "@/actions/bot"
 import { recordApproval } from "@/actions/approval"
@@ -55,6 +48,7 @@ import {
   type AgentTarget,
   type StageActor,
 } from "@/components/agent-stage"
+import { AgentMenu } from "@/components/agent-menu"
 import { BudgetNotice } from "@/components/budget-notice"
 import {
   AssistantParts,
@@ -511,18 +505,29 @@ function ChatMessages({
     ? messages.find((message) => message.id === replyId)
     : undefined
 
-  // Each bot's model, switched here at once and saved behind it. In a group
+  // Each bot's model, switched here at once and saved behind it. A switch
+  // holds only while the bot's saved model is still the one it was switched
+  // from, so a change made in the bot's settings shows through. In a group
   // the picker shows the model of the bot picked to answer.
-  const [models, setModels] = useState<Record<string, string>>(() =>
-    Object.fromEntries(members.map((member) => [member.id, member.model]))
-  )
-  async function changeModel(botId: string, next: string) {
-    const previous = models[botId]
-    const set = (model: string) =>
-      setModels((current) => ({ ...current, [botId]: model }))
-    set(next)
+  const [switched, setSwitched] = useState<
+    Record<string, { from: string; to: string }>
+  >({})
+  const modelOf = (bot: ThreadBot) => {
+    const change = switched[bot.id]
+    return change && change.from === bot.model ? change.to : bot.model
+  }
+  async function changeModel(bot: ThreadBot, next: string) {
+    const previous = switched[bot.id]
+    const set = (change: { from: string; to: string } | undefined) =>
+      setSwitched((current) => {
+        const copy = { ...current }
+        if (change) copy[bot.id] = change
+        else delete copy[bot.id]
+        return copy
+      })
+    set({ from: bot.model, to: next })
     try {
-      await setBotModel(botId, next)
+      await setBotModel(bot.id, next)
     } catch {
       set(previous)
       toast.add({ title: "Couldn't switch the model", type: "error" })
@@ -815,7 +820,7 @@ function ChatMessages({
 
   const replyAuthor = replyMessage && authorOf(replyMessage)
 
-  const [agentsOn, setAgentsOn] = usePixelAgents()
+  const [agentsOn] = usePixelAgents()
   const waitingApproval = !busy && awaitsApproval(last)
   const activity: Map<string, Activity> =
     busy && incoming?.role === "assistant"
@@ -849,18 +854,7 @@ function ChatMessages({
         overview={overview}
         actions={
           <>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-pressed={agentsOn}
-              aria-label={
-                agentsOn ? "Hide the characters" : "Show the characters"
-              }
-              title={agentsOn ? "Hide the characters" : "Show the characters"}
-              onClick={() => setAgentsOn(!agentsOn)}
-            >
-              <PersonStandingIcon />
-            </Button>
+            <AgentMenu players={members.length} />
             <ChatTimeline events={timeline} bots={members} budget={budget} />
             {messages.length > 0 && (
               <ConversationDownload
@@ -1126,8 +1120,8 @@ function ChatMessages({
             {bot && (
               <ModelPicker
                 botName={bot.name}
-                value={models[bot.id] ?? bot.model}
-                onValueChange={(next) => changeModel(bot.id, next)}
+                value={modelOf(bot)}
+                onValueChange={(next) => changeModel(bot, next)}
               />
             )}
             {group && bot && (
@@ -1185,6 +1179,7 @@ function EmptyChat({
               key={suggestion}
               suggestion={suggestion}
               onClick={onSuggest}
+              data-agent-cover
             />
           ))}
         </Suggestions>
@@ -1276,7 +1271,10 @@ function UserMessage({
         </AttachmentGroup>
       )}
       {text && (
-        <MessageContent className="text-base group-[.is-user]:rounded-md group-[.is-user]:bg-muted group-[.is-user]:px-3 group-[.is-user]:py-2">
+        <MessageContent
+          data-agent-cover
+          className="text-base group-[.is-user]:rounded-md group-[.is-user]:bg-muted group-[.is-user]:px-3 group-[.is-user]:py-2"
+        >
           <p className="whitespace-pre-wrap">{text}</p>
         </MessageContent>
       )}

@@ -11,29 +11,24 @@ import {
   bots,
   chatMembers,
   chats,
+  sandboxes,
   type BotInsert,
 } from "@/db/schema"
 import { isModelId } from "@/lib/models"
 import {
   applySandboxPolicy,
-  createBotSandbox,
-  deleteBotSandbox,
-  type SandboxPolicy,
+  createSandbox,
+  deleteSandbox,
+  messageOf,
+  resizeSandbox,
+  specOf,
 } from "@/lib/sandbox"
-import { SANDBOX_DEFAULTS } from "@/lib/sandbox-policy"
 
 // Server Function arguments come straight from the client.
 const botIdSchema = z.string().min(1)
 const modelSchema = z.string().refine(isModelId, "Not a model bots can use")
 
-function policyOf(values: BotInsert): SandboxPolicy {
-  return {
-    networkPolicy: values.networkPolicy ?? "default",
-    allowedDomains: values.allowedDomains || null,
-    autoStopMinutes: values.autoStopMinutes ?? SANDBOX_DEFAULTS.autoStopMinutes,
-    autoArchiveDays: values.autoArchiveDays ?? SANDBOX_DEFAULTS.autoArchiveDays,
-  }
-}
+const sandboxName = (botName: string) => `${botName}'s sandbox`
 
 export async function createBot(input: BotInsert) {
   const { isAuthenticated, userId } = await auth()
@@ -42,13 +37,13 @@ export async function createBot(input: BotInsert) {
   }
 
   // Client validation is not trusted; parse again on the server.
-  const values = botInsertSchema.parse(input)
+  const { sandbox: settings, ...values } = botInsertSchema.parse(input)
 
-  // Every bot gets its own sandbox. It's created before the transaction so
-  // the slow call doesn't hold one open, and deleted again if the bot isn't
-  // saved.
-  const policy = policyOf(values)
-  const sandboxId = await createBotSandbox(policy, { userId })
+  // Every bot gets its own sandbox, on the system and at the size picked.
+  // It's created before the transaction so the slow call doesn't hold one
+  // open, and deleted again if the bot isn't saved.
+  const spec = specOf(settings)
+  const made = await createSandbox(spec, { userId })
 
   // Every bot starts with a direct chat. One transaction, so a failure
   // leaves no bot without its chat. (node-postgres has no db.batch.)
@@ -58,12 +53,18 @@ export async function createBot(input: BotInsert) {
         .insert(bots)
         .values({
           ...values,
-          ...policy,
           instructions: values.instructions || null,
           userId,
-          sandboxId,
         })
         .returning()
+
+      await tx.insert(sandboxes).values({
+        ...spec,
+        ...made,
+        userId,
+        name: sandboxName(bot.name),
+        botId: bot.id,
+      })
 
       // Direct chats have no name of their own; they show the bot's.
       const [chat] = await tx
@@ -76,9 +77,9 @@ export async function createBot(input: BotInsert) {
       return bot
     })
     .catch(async (error) => {
-      await deleteBotSandbox(sandboxId, { userId }).catch((cleanupError) =>
+      await deleteSandbox(made.daytonaId, { userId }).catch((cleanupError) =>
         console.error(
-          `Couldn't delete sandbox ${sandboxId} of an unsaved bot`,
+          `Couldn't delete sandbox ${made.daytonaId} of an unsaved bot`,
           cleanupError
         )
       )
@@ -90,6 +91,17 @@ export async function createBot(input: BotInsert) {
   return bot
 }
 
+const policyKeys = [
+  "networkPolicy",
+  "allowedDomains",
+  "autoStopMinutes",
+  "autoArchiveDays",
+] as const
+
+// Saves a bot and its sandbox's settings. A new system replaces the sandbox,
+// files and all; a new size resizes it, and new network and idle settings
+// apply to it as it is. Daytona can refuse a resize or a network setting:
+// that comes back as `resizeError` or `networkError`, and the rest is saved.
 export async function updateBot(botId: string, input: BotInsert) {
   const { isAuthenticated, userId } = await auth()
   if (!isAuthenticated) {
@@ -97,36 +109,88 @@ export async function updateBot(botId: string, input: BotInsert) {
   }
 
   const id = botIdSchema.parse(botId)
-  const values = botInsertSchema.parse(input)
-  const policy = policyOf(values)
+  const { sandbox: settings, ...values } = botInsertSchema.parse(input)
+  const spec = specOf(settings)
 
   // Scoped to the signed-in user: another user's bot matches no row.
   const before = await db.query.bots.findFirst({
     where: and(eq(bots.id, id), eq(bots.userId, userId)),
+    with: { sandbox: true },
   })
   if (!before) {
     throw new Error("Bot not found")
   }
+  const owner = { userId, botId: id }
+  const current = before.sandbox
+  const replaced = !current || current.os !== spec.os
+  // A different system is a different sandbox. The new one is made first,
+  // so nothing is saved if Daytona can't make it.
+  const made = replaced ? await createSandbox(spec, owner) : null
+
   const [bot] = await db
     .update(bots)
-    .set({ ...values, ...policy, instructions: values.instructions || null })
+    .set({ ...values, instructions: values.instructions || null })
     .where(and(eq(bots.id, id), eq(bots.userId, userId)))
     .returning()
 
-  const changed = (Object.keys(policy) as (keyof SandboxPolicy)[]).some(
-    (key) => policy[key] !== before[key]
-  )
-  const { networkError } =
-    changed && bot.sandboxId
-      ? await applySandboxPolicy(bot.sandboxId, policy, {
-          userId,
-          botId: bot.id,
-        })
-      : { networkError: null }
+  let networkError: string | null = null
+  let resizeError: string | null = null
+
+  if (made) {
+    // Point the bot at the new sandbox, then delete the old one.
+    const row = {
+      ...spec,
+      ...made,
+      name: sandboxName(bot.name),
+      desktopUrl: null,
+      desktopUrlExpiresAt: null,
+    }
+    if (current) {
+      await db.update(sandboxes).set(row).where(eq(sandboxes.id, current.id))
+      await deleteSandbox(current.daytonaId, owner).catch((error) =>
+        console.error(
+          `Couldn't delete replaced sandbox ${current.daytonaId}`,
+          error
+        )
+      )
+    } else {
+      await db.insert(sandboxes).values({ ...row, userId, botId: bot.id })
+    }
+  } else if (current) {
+    let allocation = {
+      cpu: current.cpu,
+      memory: current.memory,
+      disk: current.disk,
+    }
+    if (spec.cpu !== current.cpu || spec.memory !== current.memory) {
+      try {
+        allocation = await resizeSandbox(current.daytonaId, spec, owner)
+      } catch (error) {
+        resizeError = messageOf(error)
+      }
+    }
+    if (policyKeys.some((key) => spec[key] !== current[key])) {
+      const applied = await applySandboxPolicy(current.daytonaId, spec, owner)
+      networkError = applied.networkError
+    }
+    await db
+      .update(sandboxes)
+      .set({
+        ...Object.fromEntries(policyKeys.map((key) => [key, spec[key]])),
+        ...allocation,
+        name: sandboxName(bot.name),
+      })
+      .where(eq(sandboxes.id, current.id))
+  }
 
   // The bot's name and face show in the sidebar and the chat header.
   revalidatePath("/", "layout")
-  return { bot, networkError }
+  return {
+    bot,
+    networkError,
+    resizeError,
+    replaced: replaced && Boolean(current),
+  }
 }
 
 // Switches the model a bot runs on, from the composer of its chat. Its next
@@ -178,19 +242,26 @@ export async function deleteBot(botId: string) {
         )
       )
 
+    const [own] = await tx
+      .select({ daytonaId: sandboxes.daytonaId })
+      .from(sandboxes)
+      .where(and(eq(sandboxes.botId, id), eq(sandboxes.userId, userId)))
+    // Its sandbox's row goes with it.
     const [bot] = await tx
       .delete(bots)
       .where(and(eq(bots.id, id), eq(bots.userId, userId)))
-      .returning({ id: bots.id, sandboxId: bots.sandboxId })
+      .returning({ id: bots.id })
     // Not this user's bot: throwing rolls back the chat delete above.
     if (!bot) {
       throw new Error("Bot not found")
     }
 
     // Last, and inside the transaction: if the sandbox can't be deleted, the
-    // bot isn't either, and deleting it again retries both.
-    if (bot.sandboxId) {
-      await deleteBotSandbox(bot.sandboxId, { userId, botId: bot.id })
+    // bot isn't either, and deleting it again retries both. Recorded without
+    // the bot: the event is written on another connection, and its reference
+    // to the bot would wait on this transaction's delete of it.
+    if (own) {
+      await deleteSandbox(own.daytonaId, { userId })
     }
   })
 

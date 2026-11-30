@@ -152,9 +152,19 @@ export async function createGroupTools({
         }
         const now = await loadGroupState(chatId)
         const member = now.roles.find((role) => role.kind === "member")
+        // A group whose bots all share one sandbox puts newcomers in it too.
+        const group = await db.query.chats.findFirst({
+          where: eq(chats.id, chatId),
+          columns: { sandboxMode: true },
+          with: { sandboxes: { columns: { id: true }, limit: 1 } },
+        })
+        const sandboxId =
+          group?.sandboxMode === "shared"
+            ? (group.sandboxes[0]?.id ?? null)
+            : null
         await db
           .insert(chatMembers)
-          .values({ chatId, botId: added.id, roleId: member?.id })
+          .values({ chatId, botId: added.id, roleId: member?.id, sandboxId })
           .onConflictDoNothing()
         return { added: added.name }
       },

@@ -2,6 +2,7 @@ import { and, desc, eq } from "drizzle-orm"
 import type { UIMessage } from "ai"
 
 import { handoffOf, type Handoff } from "@/chats/handoff"
+import { sandboxColumns, workSandbox } from "@/chats/sandboxes"
 import { db } from "@/db"
 import {
   groupTasks,
@@ -70,11 +71,12 @@ export async function loadGroupState(chatId: string) {
               avatar: true,
               job: true,
               model: true,
-              sandboxId: true,
               groupChatId: true,
             },
+            with: { sandbox: { columns: sandboxColumns } },
           },
           role: true,
+          sandbox: { columns: sandboxColumns },
         },
       },
     },
@@ -121,7 +123,9 @@ export async function loadGroupState(chatId: string) {
     (action) => action.expiresAt && action.expiresAt.getTime() > now
   )
 
-  const members = chat.members.map(({ bot, role }) => {
+  const members = chat.members.map((membership) => {
+    const { bot: row, role } = membership
+    const { sandbox, ...bot } = row
     const held: MemberRole = role
       ? {
           id: role.id,
@@ -139,6 +143,8 @@ export async function loadGroupState(chatId: string) {
     )
     return {
       ...bot,
+      // The sandbox it works in here.
+      sandbox: workSandbox(membership, { sandbox }),
       role: held,
       // What it may do now: none while suspended, and less while
       // restricted.

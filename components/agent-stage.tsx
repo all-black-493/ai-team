@@ -4,6 +4,28 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { useRiveFile, type RiveFile } from "@rive-app/react-webgl2"
 
 import {
+  chat,
+  conga,
+  floorRect,
+  floorSpot,
+  hideAndSeek,
+  highFive,
+  party,
+  PASS,
+  peekaboo,
+  playCatch,
+  race,
+  rockPaperScissors,
+  solo,
+  tag,
+  totem,
+  type Catch,
+  type Player,
+  type Point,
+  type Shared,
+} from "@/components/agent-games"
+import { PLAY_EVENT, type AgentGame } from "@/components/agent-menu"
+import {
   AGENT_FILE,
   AGENT_HEIGHT,
   AGENT_WIDTH,
@@ -21,44 +43,15 @@ export type StageActor = {
   target: AgentTarget
 }
 
-type Point = { x: number; y: number }
-
-type Behavior = {
-  start: number
-  until: number
-  offset?: number
-  face?: 1 | -1
-  act: (elapsed: number) => AgentAction
-}
-
-type Catch = { players: [string, string]; start: number; until: number }
-
-type Shared = {
-  positions: Map<string, Point>
-  behaviors: Map<string, Behavior>
-  cursor: Point | null
-  typingUntil: number
-  dragging: number
-}
-
 const SPEED = 150
-const SLOT = 64
+const RUNNING = 200
 const CEILING = 64
 const SLEEP_AFTER = 90_000
 const GRAVITY = 1800
-const PASS = 1100
 
 function lastOf(selector: string) {
   const all = document.querySelectorAll<HTMLElement>(selector)
   return all.item(all.length - 1) as HTMLElement | null
-}
-
-function floorSpot(slot: number, offset: number): Point | null {
-  const floor = document.querySelector<HTMLElement>("[data-agent-floor]")
-  if (!floor) return null
-  const rect = floor.getBoundingClientRect()
-  const x = rect.right - 52 - slot * SLOT + offset
-  return { x: Math.max(rect.left + AGENT_WIDTH / 2, x), y: rect.top + 2 }
 }
 
 // Where a character stands for what it's doing: on the composer, on top of
@@ -89,10 +82,26 @@ function spotFor(actor: StageActor, slot: number, offset: number) {
   }
 }
 
-const pick = <T,>(list: T[]) => list[Math.floor(Math.random() * list.length)]
+// The part of a character an element in front of it hides, as a clip.
+function clipBehind(at: Point, cover: DOMRect | null) {
+  if (!cover) return ""
+  const left = at.x - AGENT_WIDTH / 2
+  const top = at.y - AGENT_HEIGHT
+  const right = left + AGENT_WIDTH
+  const bottom = at.y
+  if (cover.top > bottom || cover.bottom < top) return ""
+  if (cover.left > right || cover.right < left) return ""
+  if (cover.top > top && cover.left <= at.x && cover.right >= at.x) {
+    return `inset(0 0 ${Math.round(bottom - cover.top)}px 0)`
+  }
+  if (cover.left > left)
+    return `inset(0 ${Math.round(right - cover.left)}px 0 0)`
+  if (cover.right < right)
+    return `inset(0 0 0 ${Math.round(cover.right - left)}px)`
+  return "inset(100%)"
+}
 
-const highFiveAct = (elapsed: number): AgentAction =>
-  elapsed < 500 ? "idle" : elapsed < 1800 ? "highfive" : "laugh"
+const pick = <T,>(list: T[]) => list[Math.floor(Math.random() * list.length)]
 
 function Walker({
   actor,
@@ -139,14 +148,17 @@ function Walker({
     let last = performance.now()
     let shown: AgentAction | null = null
     let faced: 1 | -1 = -1
+    let heard = false
     const still = window.matchMedia("(prefers-reduced-motion: reduce)")
     const tick = (time: number) => {
       const elapsed = Math.min((time - last) / 1000, 0.1)
       last = time
       const { actor: current, cheer, drowsy, activeId } = latest.current
+      const stage = shared.current
       const element = node.current
-      const behavior = shared.current.behaviors.get(current.id)
       const resting = current.target === "floor" && current.action === "idle"
+      const listening = stage.listening && resting && stage.mic !== null
+      const behavior = listening ? undefined : stage.behaviors.get(current.id)
       const acting =
         behavior !== undefined &&
         resting &&
@@ -154,8 +166,22 @@ function Walker({
         time < behavior.until
       const reacting =
         reaction.current !== null && time < reaction.current.until
+      if (heard && !listening)
+        reaction.current = { action: "smile", until: time + 1400 }
+      heard = listening
       const offset = wander.current + (acting ? (behavior.offset ?? 0) : 0)
-      const spot = spotFor(current, slot, offset)
+      const home = spotFor(current, slot, offset)
+      const floor = floorRect()
+      const spot =
+        listening && stage.mic && floor
+          ? {
+              x: Math.max(stage.mic.x - 46 - slot * 46, floor.left + 30),
+              y: floor.top + 2,
+            }
+          : acting && behavior.goal
+            ? (behavior.goal(time) ?? home)
+            : home
+      const speed = acting ? (behavior.speed ?? SPEED) : SPEED
       let face: 1 | -1 | null = null
       let walking = false
       let next = position.current ?? spot
@@ -168,14 +194,15 @@ function Walker({
       } else if (fall.current && next && spot) {
         fall.current.velocity += GRAVITY * elapsed
         const y = next.y + fall.current.velocity * elapsed
-        if (still.matches || y >= spot.y) {
-          const height = spot.y - fall.current.from
+        const ground = home?.y ?? spot.y
+        if (still.matches || y >= ground) {
+          const height = ground - fall.current.from
           reaction.current = {
             action: height > 220 ? "fail" : "laugh",
             until: time + (height > 220 ? 1800 : 1200),
           }
           fall.current = null
-          next = { x: next.x, y: spot.y }
+          next = { x: next.x, y: ground }
         } else {
           next = { x: next.x, y }
         }
@@ -183,8 +210,8 @@ function Walker({
         const dx = spot.x - next.x
         const dy = spot.y - next.y
         const distance = Math.hypot(dx, dy)
-        const step = SPEED * elapsed
-        const ride = distance < 24 && Math.abs(dx) < 4
+        const step = speed * elapsed
+        const ride = distance < 24 && Math.abs(dx) < 4 && !acting
         walking = !still.matches && !ride && distance > step
         next = walking
           ? {
@@ -197,8 +224,13 @@ function Walker({
 
       if (next && element) {
         position.current = next
-        shared.current.positions.set(current.id, next)
+        stage.positions.set(current.id, next)
         element.style.transform = `translate(${Math.round(next.x - AGENT_WIDTH / 2)}px, ${Math.round(next.y - AGENT_HEIGHT)}px)`
+        element.style.clipPath =
+          acting && behavior.cover && !drag.current
+            ? clipBehind(next, behavior.cover(time))
+            : ""
+        element.style.zIndex = acting && behavior.top ? "2" : ""
         element.style.visibility = "visible"
       } else if (element) {
         element.style.visibility = "hidden"
@@ -207,10 +239,19 @@ function Walker({
       let wanted: AgentAction
       if (drag.current || fall.current) wanted = "held"
       else if (reacting) wanted = reaction.current!.action
-      else if (walking) wanted = "walk"
-      else if (cheer) wanted = cheer
+      else if (walking) {
+        wanted =
+          acting && behavior.moving
+            ? behavior.moving
+            : speed > RUNNING
+              ? "run"
+              : "walk"
+      } else if (cheer) wanted = cheer
       else if (!resting) wanted = current.action
-      else if (time < shared.current.typingUntil) wanted = "watch"
+      else if (listening) {
+        wanted = "listen"
+        face = 1
+      } else if (time < stage.typingUntil) wanted = "watch"
       else if (acting) {
         wanted = behavior.act(time - behavior.start)
         if (behavior.face) face = behavior.face
@@ -218,11 +259,9 @@ function Walker({
       else if (drowsy) wanted = "sleep"
       else wanted = "idle"
 
-      if (!walking && !face && resting && next) {
-        const busyAt = activeId
-          ? shared.current.positions.get(activeId)
-          : undefined
-        const cursor = shared.current.cursor
+      if (!walking && !face && resting && next && !acting) {
+        const busyAt = activeId ? stage.positions.get(activeId) : undefined
+        const cursor = stage.cursor
         const toward =
           busyAt && activeId !== current.id
             ? busyAt.x
@@ -385,21 +424,14 @@ function Ball({ game, shared }: { game: Catch; shared: RefObject<Shared> }) {
   )
 }
 
-const SOLO: [AgentAction | "wander", number][] = [
-  ["look", 3400],
-  ["yawn", 2200],
-  ["sit", 9000],
-  ["juggle", 5200],
-  ["read", 6000],
-  ["dance", 3200],
-  ["wander", 6000],
-]
-
 // The chat's bots as 8-bit characters walking the page. They wait on the
 // composer, climb onto their answers while they write them, stand by an
-// approval they're waiting on, clap when one of them finishes, and fill the
-// quiet with games, chats and naps. They answer the pointer too: hovered
-// they smile, clicked they wave, and they can be picked up and dropped.
+// approval they're waiting on, clap when one of them finishes, and gather
+// round to listen when the user dictates. When nothing's happening they
+// play: hide and seek behind the page's parts, tag, races, a conga line,
+// rock-paper-scissors, standing on each other's heads, catch, and peekaboo
+// with the user. Hovered they smile, clicked they wave, and they can be
+// picked up and dropped.
 export function AgentStage({
   actors,
   busy,
@@ -416,6 +448,8 @@ export function AgentStage({
     cursor: null,
     typingUntil: 0,
     dragging: 0,
+    listening: false,
+    mic: null,
   })
   const [drowsy, setDrowsy] = useState(false)
   const [poke, setPoke] = useState(0)
@@ -429,7 +463,7 @@ export function AgentStage({
   const wasBusy = useRef(busy)
   const cast = useRef({ actors, busy, drowsy })
   const nextEvent = useRef(0)
-  const highFive = useRef<{ id: string; until: number } | null>(null)
+  const highFiveOwed = useRef<{ id: string; until: number } | null>(null)
 
   useEffect(() => {
     cast.current = { actors, busy, drowsy }
@@ -445,13 +479,28 @@ export function AgentStage({
         shared.current.typingUntil = performance.now() + 1800
       }
     }
+    const sense = setInterval(() => {
+      const mic = document.querySelector<HTMLElement>("[data-agent-mic]")
+      const listening = mic?.dataset.listening === "true"
+      if (listening && !shared.current.listening) {
+        shared.current.behaviors.clear()
+        setGame(null)
+        setDrowsy(false)
+      }
+      shared.current.listening = listening
+      const rect = mic?.getBoundingClientRect()
+      shared.current.mic = rect
+        ? { x: rect.left + rect.width / 2, y: rect.top }
+        : null
+    }, 120)
     window.addEventListener("pointermove", onMove)
     document.addEventListener("input", onType)
     return () => {
+      clearInterval(sense)
       window.removeEventListener("pointermove", onMove)
       document.removeEventListener("input", onType)
     }
-  }, [shared])
+  }, [])
 
   useEffect(() => {
     if (busy) {
@@ -479,7 +528,7 @@ export function AgentStage({
           act: () => "clap",
         })
       }
-      highFive.current = { id, until: now + 10_000 }
+      highFiveOwed.current = { id, until: now + 10_000 }
     }
     const done = setTimeout(
       () => setCheer({ id, action: failed ? "fail" : "celebrate" }),
@@ -491,57 +540,80 @@ export function AgentStage({
       clearTimeout(done)
       clearTimeout(over)
     }
-  }, [busy, active, failed, shared, poke])
+  }, [busy, active, failed, poke])
+
+  useEffect(() => {
+    const onPlay = (event: Event) => {
+      const game = (event as CustomEvent<AgentGame>).detail
+      const stage = shared.current
+      const now = performance.now()
+      const { actors, busy } = cast.current
+      if (busy || stage.listening) return
+      const players: Player[] = actors
+        .map((actor, slot) => ({ id: actor.id, slot, actor }))
+        .filter(
+          ({ actor }) => actor.target === "floor" && actor.action === "idle"
+        )
+        .map(({ id, slot }) => ({ id, slot }))
+      if (players.length < 2) return
+      for (const player of players) stage.behaviors.delete(player.id)
+      setDrowsy(false)
+      setGame(null)
+      const adjacent = players.find((player) =>
+        players.some((other) => other.slot === player.slot + 1)
+      )
+      const pair: [string, string] = adjacent
+        ? [
+            adjacent.id,
+            players.find((other) => other.slot === adjacent.slot + 1)!.id,
+          ]
+        : [players[0].id, players[1].id]
+      const starts: Record<AgentGame, () => void> = {
+        hide: () => hideAndSeek(players, now, stage),
+        tag: () => tag(players, now, stage),
+        race: () => race(players, now, stage),
+        conga: () => conga(players, now, stage),
+        rps: () => rockPaperScissors(pair, now, stage),
+        totem: () => totem(pair, now, stage),
+        catch: () => setGame(playCatch(pair, now, stage)),
+        party: () => party(players, now, stage),
+      }
+      starts[game]?.()
+      nextEvent.current = now + 8000
+    }
+    window.addEventListener(PLAY_EVENT, onPlay)
+    return () => window.removeEventListener(PLAY_EVENT, onPlay)
+  }, [])
 
   useEffect(() => {
     const timer = setInterval(() => {
+      const stage = shared.current
       const now = performance.now()
-      for (const [id, behavior] of shared.current.behaviors) {
-        if (behavior.until <= now) shared.current.behaviors.delete(id)
+      for (const [id, behavior] of stage.behaviors) {
+        if (behavior.until <= now) stage.behaviors.delete(id)
       }
       setGame((current) => (current && current.until <= now ? null : current))
       const { actors, busy, drowsy } = cast.current
-      if (busy || drowsy || shared.current.dragging > 0) return
-      const free = actors
+      if (busy || drowsy || stage.dragging > 0 || stage.listening) return
+      const free: Player[] = actors
         .map((actor, slot) => ({ actor, slot }))
         .filter(
           ({ actor }) =>
             actor.target === "floor" &&
             actor.action === "idle" &&
-            !shared.current.behaviors.has(actor.id)
+            !stage.behaviors.has(actor.id)
         )
+        .map(({ actor, slot }) => ({ id: actor.id, slot }))
       const pairAt = (rightSlot: number): [string, string] | null => {
-        const right = free.find((entry) => entry.slot === rightSlot)
-        const left = free.find((entry) => entry.slot === rightSlot + 1)
-        return right && left ? [right.actor.id, left.actor.id] : null
-      }
-      const together = (
-        [right, left]: [string, string],
-        start: number,
-        until: number,
-        gap: number,
-        act: (side: number) => (elapsed: number) => AgentAction
-      ) => {
-        shared.current.behaviors.set(right, {
-          start,
-          until,
-          offset: -gap,
-          face: -1,
-          act: act(0),
-        })
-        shared.current.behaviors.set(left, {
-          start,
-          until,
-          offset: gap,
-          face: 1,
-          act: act(1),
-        })
+        const right = free.find((player) => player.slot === rightSlot)
+        const left = free.find((player) => player.slot === rightSlot + 1)
+        return right && left ? [right.id, left.id] : null
       }
 
-      const owed = highFive.current
+      const owed = highFiveOwed.current
       if (owed) {
         const slot = actors.findIndex((actor) => actor.id === owed.id)
-        const at = shared.current.positions.get(owed.id)
+        const at = stage.positions.get(owed.id)
         const home = floorSpot(slot, 0)
         const back =
           at &&
@@ -550,77 +622,76 @@ export function AgentStage({
           Math.abs(at.y - home.y) < 8
         const players = back ? (pairAt(slot) ?? pairAt(slot - 1)) : null
         if (players) {
-          together(players, now + 200, now + 2800, 18, () => highFiveAct)
-          highFive.current = null
+          highFive(players, now + 200, stage)
+          highFiveOwed.current = null
           nextEvent.current = now + 6000
           return
         }
-        if (now > owed.until) highFive.current = null
+        if (now > owed.until) highFiveOwed.current = null
         else return
       }
 
-      if (now < nextEvent.current || free.length === 0) return
-      nextEvent.current = now + 6000 + Math.random() * 7000
-      const roll = Math.random()
-
-      if (free.length >= 3 && roll < 0.1) {
-        for (const { actor } of free) {
-          shared.current.behaviors.set(actor.id, {
-            start: now,
-            until: now + 4200,
-            offset: Math.round((Math.random() - 0.5) * 20),
-            act: () => "dance",
-          })
+      const cursor = stage.cursor
+      const floor = floorRect()
+      if (cursor && floor && Math.random() < 0.08) {
+        const near = free.find((player) => {
+          const at = stage.positions.get(player.id)
+          return (
+            at &&
+            Math.abs(at.x - cursor.x) < 140 &&
+            cursor.y < floor.top &&
+            cursor.y > floor.top - 220
+          )
+        })
+        if (near) {
+          peekaboo(near.id, now, stage)
+          return
         }
-        return
       }
+
+      if (now < nextEvent.current || free.length === 0) return
+      nextEvent.current = now + 5000 + Math.random() * 6000
 
       const pairs = free
         .map(({ slot }) => pairAt(slot))
         .filter((players) => players !== null)
-      if (pairs.length > 0 && roll < 0.55) {
-        const players = pick(pairs)
-        const kind = Math.random()
-        if (kind < 0.45) {
-          together(
-            players,
-            now,
-            now + 7200,
-            10,
-            (side) => (elapsed) =>
-              Math.floor(elapsed / 1800) % 2 === side ? "chat" : "idle"
-          )
-        } else if (kind < 0.8) {
-          const start = now + 800
-          const until = start + PASS * 7
-          together(
-            players,
-            start,
-            until,
-            -16,
-            (side) => (elapsed) =>
-              Math.floor(elapsed / PASS) % 2 === side && elapsed % PASS < 380
-                ? "kick"
-                : "idle"
-          )
-          setGame({ players, start, until })
-        } else {
-          together(players, now, now + 2600, 18, () => highFiveAct)
-        }
-        return
+      const events: [number, () => void][] = [
+        [3, () => solo(pick(free).id, now, stage)],
+      ]
+      if (free.length >= 2) {
+        events.push(
+          [4, () => hideAndSeek(free, now, stage)],
+          [2, () => tag(free, now, stage)],
+          [2, () => race(free, now, stage)]
+        )
       }
-
-      const { actor } = pick(free)
-      const [kind, duration] = pick(SOLO)
-      shared.current.behaviors.set(actor.id, {
-        start: now,
-        until: now + duration,
-        offset: kind === "wander" ? Math.round((Math.random() - 0.5) * 120) : 0,
-        act: () => (kind === "wander" ? "look" : kind),
-      })
+      if (free.length >= 3) {
+        events.push(
+          [1.5, () => conga(free, now, stage)],
+          [1, () => party(free, now, stage)]
+        )
+      }
+      if (pairs.length > 0) {
+        events.push(
+          [2, () => chat(pick(pairs), now, stage)],
+          [2, () => setGame(playCatch(pick(pairs), now, stage))],
+          [1, () => highFive(pick(pairs), now, stage)],
+          [2, () => rockPaperScissors(pick(pairs), now, stage)],
+          [1.5, () => totem(pick(pairs), now, stage)]
+        )
+      }
+      const total = events.reduce((sum, [weight]) => sum + weight, 0)
+      let roll = Math.random() * total
+      for (const [weight, start] of events) {
+        roll -= weight
+        if (roll <= 0) {
+          start()
+          return
+        }
+      }
     }, 1000)
     return () => clearInterval(timer)
-  }, [shared])
+  }, [])
 
   if (!riveFile || status !== "success") return null
   return (

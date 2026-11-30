@@ -7,6 +7,7 @@ import { ChatAvatar } from "@/components/chat-avatar"
 import { DesktopPanelToggle } from "@/components/desktop-panel"
 import { GroupChatAvatar } from "@/components/group-chat-avatar"
 import { GroupChatDialog } from "@/components/group-chat-dialog"
+import { SandboxSheet } from "@/components/sandbox-sheet"
 import { Button } from "@/components/ui/button"
 import {
   Item,
@@ -70,13 +71,16 @@ export function ChatHeader({
             group={{
               id: chat.id,
               name: chat.title,
+              sandboxMode: chat.sandboxMode,
+              sandboxes: chat.sandboxes,
               members: chat.members.map(
-                ({ id, name, avatar, role, groupOwned }) => ({
+                ({ id, name, avatar, role, groupOwned, sandbox }) => ({
                   id,
                   name,
                   avatar,
                   roleId: role?.id ?? null,
                   groupOwned,
+                  sandboxId: sandbox?.shared ? sandbox.id : null,
                 })
               ),
             }}
@@ -109,6 +113,7 @@ export function ChatHeader({
             <LibraryIcon />
           </Button>
           {actions}
+          <SandboxSheet chat={chat} />
           <DesktopPanelToggle />
         </div>
       </header>
@@ -144,6 +149,7 @@ export function ChatHeader({
       />
       <div className="ml-auto flex items-center gap-1">
         {actions}
+        <SandboxSheet chat={chat} />
         {/* Shows or hides the floating desktop panel (app/chats/[chatId]). */}
         <DesktopPanelToggle />
       </div>

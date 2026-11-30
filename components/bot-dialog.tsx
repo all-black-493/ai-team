@@ -44,11 +44,29 @@ import {
   FieldTitle,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { toast } from "@/components/ui/toast"
-import { botInsertSchema, type Bot, type BotInsert } from "@/db/schema"
+import { ModelSelectorLogo } from "@/components/ai-elements/model-selector"
+import { OsSelect, SizeToggle } from "@/components/sandbox-pickers"
+import {
+  botInsertSchema,
+  type Bot,
+  type BotInsert,
+  type SandboxSettings,
+} from "@/db/schema"
+import { DEFAULT_MODEL, getModel, MODELS, PROVIDER_NAMES } from "@/lib/models"
+import { DEFAULT_SANDBOX_OS, SANDBOX_OS, SANDBOX_SIZES } from "@/lib/sandbox-os"
 import {
   NETWORK_POLICIES,
   SANDBOX_DEFAULTS,
@@ -79,19 +97,22 @@ const templates = [
   },
 ]
 
-// What the edit dialog reads and writes.
+// What the edit dialog reads and writes: the bot, and its own sandbox's
+// settings.
 type EditableBot = Pick<
   Bot,
-  | "id"
-  | "name"
-  | "avatar"
-  | "job"
-  | "instructions"
-  | "networkPolicy"
-  | "allowedDomains"
-  | "autoStopMinutes"
-  | "autoArchiveDays"
->
+  "id" | "name" | "avatar" | "job" | "instructions" | "model"
+> & {
+  settings: SandboxSettings | null
+}
+
+const small = SANDBOX_SIZES.small
+
+const providers = [...new Set(MODELS.map((model) => model.provider))]
+const modelItems = MODELS.map((model) => ({
+  value: model.id,
+  label: model.name,
+}))
 
 type BotDialogProps = {
   // Pass a bot to edit it; leave it out to create a new one.
@@ -157,33 +178,61 @@ function BotForm({ bot, onSaved }: { bot?: EditableBot; onSaved: () => void }) {
       avatar: initialAvatar,
       job: bot?.job ?? "",
       instructions: bot?.instructions ?? "",
-      networkPolicy: bot?.networkPolicy ?? "default",
-      allowedDomains: bot?.allowedDomains ?? "",
-      autoStopMinutes: bot?.autoStopMinutes ?? SANDBOX_DEFAULTS.autoStopMinutes,
-      autoArchiveDays: bot?.autoArchiveDays ?? SANDBOX_DEFAULTS.autoArchiveDays,
+      model: bot?.model ?? DEFAULT_MODEL,
+      sandbox: {
+        os: bot?.settings?.os ?? DEFAULT_SANDBOX_OS,
+        cpu: bot?.settings?.cpu ?? small.cpu,
+        memory: bot?.settings?.memory ?? small.memory,
+        disk: bot?.settings?.disk ?? small.disk,
+        networkPolicy: bot?.settings?.networkPolicy ?? "default",
+        allowedDomains: bot?.settings?.allowedDomains ?? "",
+        autoStopMinutes:
+          bot?.settings?.autoStopMinutes ?? SANDBOX_DEFAULTS.autoStopMinutes,
+        autoArchiveDays:
+          bot?.settings?.autoArchiveDays ?? SANDBOX_DEFAULTS.autoArchiveDays,
+      },
     },
   })
   const networkPolicy = useWatch({
     control: form.control,
-    name: "networkPolicy",
+    name: "sandbox.networkPolicy",
   })
+  const os = useWatch({ control: form.control, name: "sandbox.os" })
+  const [cpu, memory, disk] = useWatch({
+    control: form.control,
+    name: ["sandbox.cpu", "sandbox.memory", "sandbox.disk"],
+  })
+  const switchingOs = Boolean(bot?.settings && os !== bot.settings.os)
 
   async function onSubmit(values: BotInsert) {
     try {
       if (bot) {
-        const { bot: saved, networkError } = await updateBot(bot.id, values)
+        const {
+          bot: saved,
+          networkError,
+          resizeError,
+          replaced,
+        } = await updateBot(bot.id, values)
         toast.add(
-          networkError
+          resizeError
             ? {
-                title: "Saved, but the network setting didn't apply",
-                description: networkError,
+                title: "Saved, but the sandbox wasn't resized",
+                description: resizeError,
                 type: "warning",
               }
-            : {
-                title: "Changes saved",
-                description: `${saved.name} is up to date.`,
-                type: "success",
-              }
+            : networkError
+              ? {
+                  title: "Saved, but the network setting didn't apply",
+                  description: networkError,
+                  type: "warning",
+                }
+              : {
+                  title: "Changes saved",
+                  description: replaced
+                    ? `${saved.name} has a new ${SANDBOX_OS[values.sandbox.os ?? DEFAULT_SANDBOX_OS].name} sandbox.`
+                    : `${saved.name} is up to date.`,
+                  type: "success",
+                }
         )
       } else {
         const created = await createBot(values)
@@ -324,10 +373,113 @@ function BotForm({ bot, onSaved }: { bot?: EditableBot; onSaved: () => void }) {
             </Field>
           )}
         />
+        <Controller
+          name="model"
+          control={form.control}
+          render={({ field, fieldState }) => (
+            <Field data-invalid={fieldState.invalid}>
+              <FieldLabel htmlFor="bot-model">Model</FieldLabel>
+              <Select
+                items={modelItems}
+                value={field.value ?? DEFAULT_MODEL}
+                onValueChange={(next) => next && field.onChange(next)}
+              >
+                <SelectTrigger
+                  id="bot-model"
+                  className="w-full"
+                  aria-invalid={fieldState.invalid}
+                >
+                  <SelectValue>
+                    {(value: string) => {
+                      const model = getModel(value)
+                      return (
+                        <>
+                          <ModelSelectorLogo provider={model.provider} />
+                          {model.name}
+                        </>
+                      )
+                    }}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {providers.map((provider) => (
+                    <SelectGroup key={provider}>
+                      <SelectLabel>{PROVIDER_NAMES[provider]}</SelectLabel>
+                      {MODELS.filter(
+                        (model) => model.provider === provider
+                      ).map((model) => (
+                        <SelectItem key={model.id} value={model.id}>
+                          <ModelSelectorLogo provider={model.provider} />
+                          {model.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  ))}
+                </SelectContent>
+              </Select>
+              {fieldState.invalid && <FieldError errors={[fieldState.error]} />}
+            </Field>
+          )}
+        />
         <FieldSet>
           <FieldLegend>Sandbox</FieldLegend>
           <Controller
-            name="networkPolicy"
+            name="sandbox.os"
+            control={form.control}
+            render={({ field, fieldState }) => (
+              <Field data-invalid={fieldState.invalid}>
+                <FieldLabel htmlFor="bot-os">Operating system</FieldLabel>
+                <OsSelect
+                  id="bot-os"
+                  value={field.value ?? DEFAULT_SANDBOX_OS}
+                  onChange={field.onChange}
+                  invalid={fieldState.invalid}
+                />
+                {switchingOs ? (
+                  <FieldDescription>
+                    Switching replaces the sandbox, and its files are lost.
+                  </FieldDescription>
+                ) : (
+                  !SANDBOX_OS[field.value ?? DEFAULT_SANDBOX_OS].desktop && (
+                    <FieldDescription>
+                      Only Debian has a desktop.
+                    </FieldDescription>
+                  )
+                )}
+                {fieldState.invalid && (
+                  <FieldError errors={[fieldState.error]} />
+                )}
+              </Field>
+            )}
+          />
+          <Controller
+            name="sandbox.cpu"
+            control={form.control}
+            render={({ fieldState }) => (
+              <Field data-invalid={fieldState.invalid}>
+                <FieldLabel>Size</FieldLabel>
+                <SizeToggle
+                  value={{
+                    cpu: cpu ?? small.cpu,
+                    memory: memory ?? small.memory,
+                    disk: disk ?? small.disk,
+                  }}
+                  onChange={(size) => {
+                    const options = { shouldDirty: true, shouldValidate: true }
+                    form.setValue("sandbox.cpu", size.cpu, options)
+                    form.setValue("sandbox.memory", size.memory, options)
+                    form.setValue("sandbox.disk", size.disk, options)
+                  }}
+                  invalid={fieldState.invalid}
+                />
+                {fieldState.invalid && (
+                  <FieldError errors={[fieldState.error]} />
+                )}
+              </Field>
+            )}
+          />
+          <Controller
+            name="sandbox.networkPolicy"
             control={form.control}
             render={({ field, fieldState }) => (
               <Field data-invalid={fieldState.invalid}>
@@ -358,7 +510,7 @@ function BotForm({ bot, onSaved }: { bot?: EditableBot; onSaved: () => void }) {
           />
           {networkPolicy === "domains" && (
             <Controller
-              name="allowedDomains"
+              name="sandbox.allowedDomains"
               control={form.control}
               render={({ field, fieldState }) => (
                 <Field data-invalid={fieldState.invalid}>
@@ -380,7 +532,7 @@ function BotForm({ bot, onSaved }: { bot?: EditableBot; onSaved: () => void }) {
           )}
           <FieldGroup className="grid gap-4 sm:grid-cols-2">
             <Controller
-              name="autoStopMinutes"
+              name="sandbox.autoStopMinutes"
               control={form.control}
               render={({ field, fieldState }) => (
                 <Field data-invalid={fieldState.invalid}>
@@ -408,7 +560,7 @@ function BotForm({ bot, onSaved }: { bot?: EditableBot; onSaved: () => void }) {
               )}
             />
             <Controller
-              name="autoArchiveDays"
+              name="sandbox.autoArchiveDays"
               control={form.control}
               render={({ field, fieldState }) => (
                 <Field data-invalid={fieldState.invalid}>

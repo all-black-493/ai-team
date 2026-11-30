@@ -29,7 +29,14 @@ import {
 } from "../lib/governance"
 import { DEFAULT_LIMITS, LIMIT_CEILINGS } from "../lib/budget"
 import { SANDBOX_DEFAULTS, SANDBOX_LIMITS } from "../lib/sandbox-policy"
-import { DEFAULT_MODEL } from "../lib/models"
+import {
+  DEFAULT_SANDBOX_OS,
+  SANDBOX_MAX,
+  SANDBOX_OS_IDS,
+  SANDBOX_SIZES,
+} from "../lib/sandbox-os"
+import { MAX_SHARED_SANDBOXES, SANDBOX_MODE_IDS } from "../lib/sandbox-plan"
+import { DEFAULT_MODEL, isModelId } from "../lib/models"
 import {
   DEFAULT_REVIEW_DAYS,
   EMBEDDING,
@@ -65,24 +72,6 @@ export const bots = pgTable(
     // Which model the bot runs on: an ID from lib/models.ts. Changed from the
     // composer of the bot's own chat.
     model: text("model").notNull().default(DEFAULT_MODEL),
-    // ID of the bot's Daytona sandbox, created and deleted with the bot.
-    sandboxId: text("sandbox_id"),
-    // Where the sandbox may connect out to, and when it stops and archives
-    // itself while idle.
-    networkPolicy: networkPolicy("network_policy").notNull().default("default"),
-    allowedDomains: text("allowed_domains"),
-    autoStopMinutes: integer("auto_stop_minutes")
-      .notNull()
-      .default(SANDBOX_DEFAULTS.autoStopMinutes),
-    autoArchiveDays: integer("auto_archive_days")
-      .notNull()
-      .default(SANDBOX_DEFAULTS.autoArchiveDays),
-    // A signed noVNC link to the sandbox's desktop, kept and reused: Daytona
-    // shows its preview warning once per link, not once per visit.
-    desktopUrl: text("desktop_url"),
-    desktopUrlExpiresAt: timestamp("desktop_url_expires_at", {
-      withTimezone: true,
-    }),
     // Set on a bot that belongs to one group chat, such as the moderator
     // every group gets: it has no sandbox and no chat of its own, isn't
     // offered for other groups, and is deleted with its group.
@@ -99,61 +88,9 @@ export const bots = pgTable(
 export type Bot = typeof bots.$inferSelect
 export type NewBot = typeof bots.$inferInsert
 
-// What a user may send when creating a bot. The form and createBot both
-// validate with it, so the limits and messages live here once.
-export const botInsertSchema = createInsertSchema(bots, {
-  name: (s) =>
-    s
-      .trim()
-      .min(1, "Give your bot a name.")
-      .max(50, "Keep the name under 50 characters."),
-  avatar: (s) => s.trim().min(1, "Pick a face.").max(64),
-  job: (s) =>
-    s
-      .trim()
-      .min(1, "Say what the bot is for.")
-      .max(80, "Keep the job to a short phrase."),
-  instructions: (s) =>
-    s.trim().max(2000, "Keep the instructions under 2,000 characters."),
-  allowedDomains: (s) =>
-    s
-      .trim()
-      .max(1000, "Keep the list under 1,000 characters.")
-      .regex(
-        /^$|^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\s*,\s*(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+)*$/i,
-        "List domains separated by commas, such as github.com, *.npmjs.org."
-      ),
-  autoStopMinutes: z
-    .number({ error: "Enter a number of minutes." })
-    .int("Use whole minutes.")
-    .min(1, "Stop after at least a minute.")
-    .max(
-      SANDBOX_LIMITS.autoStopMinutes,
-      `Stop within ${SANDBOX_LIMITS.autoStopMinutes} minutes.`
-    ),
-  autoArchiveDays: z
-    .number({ error: "Enter a number of days." })
-    .int("Use whole days.")
-    .min(1, "Archive after at least a day.")
-    .max(
-      SANDBOX_LIMITS.autoArchiveDays,
-      `Archive within ${SANDBOX_LIMITS.autoArchiveDays} days.`
-    ),
-}).omit({
-  id: true,
-  userId: true,
-  // Set on its own, from the model picker.
-  model: true,
-  sandboxId: true,
-  desktopUrl: true,
-  desktopUrlExpiresAt: true,
-  groupChatId: true,
-  createdAt: true,
-})
-
-export type BotInsert = z.infer<typeof botInsertSchema>
-
 export const chatKind = pgEnum("chat_kind", ["direct", "group"])
+
+export const sandboxMode = pgEnum("sandbox_mode", SANDBOX_MODE_IDS)
 
 export const chats = pgTable(
   "chats",
@@ -187,6 +124,8 @@ export const chats = pgTable(
     autopilot: boolean("autopilot").notNull().default(false),
     // Autopilot turns since the user last took part, against its limit.
     autopilotTurns: integer("autopilot_turns").notNull().default(0),
+    // How a group's bots are spread over sandboxes (lib/sandbox-plan.ts).
+    sandboxMode: sandboxMode("sandbox_mode").notNull().default("separate"),
     lastMessagePreview: text("last_message_preview"),
     lastMessageAt: timestamp("last_message_at", { withTimezone: true })
       .notNull()
@@ -200,6 +139,149 @@ export const chats = pgTable(
 
 export type Chat = typeof chats.$inferSelect
 export type NewChat = typeof chats.$inferInsert
+
+export const sandboxOs = pgEnum("sandbox_os", SANDBOX_OS_IDS)
+
+// A Daytona sandbox: a bot's own, made and deleted with it, or one a
+// group's bots share, made and deleted with the group. Which one a bot
+// works in during a group chat is on its membership.
+export const sandboxes = pgTable(
+  "sandboxes",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => nanoid()),
+    userId: text("user_id").notNull(),
+    daytonaId: text("daytona_id").notNull().unique(),
+    name: text("name").notNull(),
+    os: sandboxOs("os").notNull().default(DEFAULT_SANDBOX_OS),
+    // What Daytona gives it, in vCPUs and GiB.
+    cpu: integer("cpu").notNull().default(SANDBOX_SIZES.small.cpu),
+    memory: integer("memory").notNull().default(SANDBOX_SIZES.small.memory),
+    disk: integer("disk").notNull().default(SANDBOX_SIZES.small.disk),
+    // Where it may connect out to, and when it stops and archives itself
+    // while idle.
+    networkPolicy: networkPolicy("network_policy").notNull().default("default"),
+    allowedDomains: text("allowed_domains"),
+    autoStopMinutes: integer("auto_stop_minutes")
+      .notNull()
+      .default(SANDBOX_DEFAULTS.autoStopMinutes),
+    autoArchiveDays: integer("auto_archive_days")
+      .notNull()
+      .default(SANDBOX_DEFAULTS.autoArchiveDays),
+    // A signed noVNC link to its desktop, kept and reused: Daytona shows its
+    // preview warning once per link, not once per visit.
+    desktopUrl: text("desktop_url"),
+    desktopUrlExpiresAt: timestamp("desktop_url_expires_at", {
+      withTimezone: true,
+    }),
+    // The bot whose own sandbox it is, or the group that shares it.
+    botId: text("bot_id").references((): AnyPgColumn => bots.id, {
+      onDelete: "cascade",
+    }),
+    groupChatId: text("group_chat_id").references((): AnyPgColumn => chats.id, {
+      onDelete: "cascade",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index("sandboxes_user_id_idx").on(t.userId),
+    uniqueIndex("sandboxes_bot_id_idx")
+      .on(t.botId)
+      .where(sql`${t.botId} is not null`),
+    index("sandboxes_group_chat_id_idx").on(t.groupChatId),
+  ]
+)
+
+export type SandboxRow = typeof sandboxes.$inferSelect
+
+const cores = (what: string, max: number) =>
+  z
+    .number({ error: `Pick the ${what}.` })
+    .int(`Use whole ${what}.`)
+    .min(1, `Give it at least 1 ${what.replace(/s$/, "")}.`)
+    .max(max, `Daytona gives a sandbox at most ${max} ${what}.`)
+
+// The settings a user picks for a sandbox. The bot form, the group form and
+// their actions all validate with it.
+export const sandboxSettingsSchema = createInsertSchema(sandboxes, {
+  cpu: cores("vCPUs", SANDBOX_MAX.cpu),
+  memory: cores("GiB of memory", SANDBOX_MAX.memory),
+  disk: cores("GiB of disk", SANDBOX_MAX.disk),
+  allowedDomains: (s) =>
+    s
+      .trim()
+      .max(1000, "Keep the list under 1,000 characters.")
+      .regex(
+        /^$|^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\s*,\s*(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+)*$/i,
+        "List domains separated by commas, such as github.com, *.npmjs.org."
+      ),
+  autoStopMinutes: z
+    .number({ error: "Enter a number of minutes." })
+    .int("Use whole minutes.")
+    .min(1, "Stop after at least a minute.")
+    .max(
+      SANDBOX_LIMITS.autoStopMinutes,
+      `Stop within ${SANDBOX_LIMITS.autoStopMinutes} minutes.`
+    ),
+  autoArchiveDays: z
+    .number({ error: "Enter a number of days." })
+    .int("Use whole days.")
+    .min(1, "Archive after at least a day.")
+    .max(
+      SANDBOX_LIMITS.autoArchiveDays,
+      `Archive within ${SANDBOX_LIMITS.autoArchiveDays} days.`
+    ),
+}).pick({
+  os: true,
+  cpu: true,
+  memory: true,
+  disk: true,
+  networkPolicy: true,
+  allowedDomains: true,
+  autoStopMinutes: true,
+  autoArchiveDays: true,
+})
+
+export type SandboxSettings = z.infer<typeof sandboxSettingsSchema>
+
+// What a user may change on a running sandbox from its monitor.
+export const sandboxResizeSchema = sandboxSettingsSchema
+  .pick({ cpu: true, memory: true })
+  .required()
+
+export type SandboxResize = z.infer<typeof sandboxResizeSchema>
+
+// What a user may send when creating or editing a bot, with its own
+// sandbox's settings. The form and the actions both validate with it, so the
+// limits and messages live here once.
+export const botInsertSchema = createInsertSchema(bots, {
+  name: (s) =>
+    s
+      .trim()
+      .min(1, "Give your bot a name.")
+      .max(50, "Keep the name under 50 characters."),
+  avatar: (s) => s.trim().min(1, "Pick a face.").max(64),
+  job: (s) =>
+    s
+      .trim()
+      .min(1, "Say what the bot is for.")
+      .max(80, "Keep the job to a short phrase."),
+  instructions: (s) =>
+    s.trim().max(2000, "Keep the instructions under 2,000 characters."),
+  model: (s) => s.refine(isModelId, "Pick a model bots can use."),
+})
+  .omit({
+    id: true,
+    userId: true,
+    groupChatId: true,
+    createdAt: true,
+  })
+  .extend({ sandbox: sandboxSettingsSchema })
+
+export type BotInsert = z.infer<typeof botInsertSchema>
 
 // A group's roles: each gives the bots that hold it a set of permissions
 // (lib/governance.ts). Every group starts with Admin, Moderator and Member;
@@ -247,6 +329,10 @@ export const chatMembers = pgTable(
     roleId: text("role_id").references(() => groupRoles.id, {
       onDelete: "set null",
     }),
+    // The group's shared sandbox the bot works in here; null for its own.
+    sandboxId: text("sandbox_id").references(() => sandboxes.id, {
+      onDelete: "set null",
+    }),
     joinedAt: timestamp("joined_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -286,7 +372,35 @@ export const groupChatInsertSchema = createInsertSchema(chats, {
       chatMemberInsertSchema.shape.botId,
       z.string().min(1, "Pick a role.")
     ),
+    sandboxMode: createInsertSchema(chats).shape.sandboxMode.unwrap(),
+    // The group's shared sandboxes: an existing one by its ID, or a new one
+    // by a key the form made up.
+    sandboxes: z
+      .array(
+        sandboxSettingsSchema
+          .pick({ os: true, cpu: true, memory: true, disk: true })
+          .extend({
+            key: z.string().min(1),
+            name: createInsertSchema(sandboxes).shape.name.pipe(
+              z
+                .string()
+                .trim()
+                .min(1, "Name the sandbox.")
+                .max(40, "Keep the name under 40 characters.")
+            ),
+          })
+      )
+      .max(
+        MAX_SHARED_SANDBOXES,
+        `A group can share at most ${MAX_SHARED_SANDBOXES} sandboxes.`
+      ),
+    // Each bot's sandbox: a shared one's key, or "own".
+    placement: z.record(chatMemberInsertSchema.shape.botId, z.string().min(1)),
   })
+  .refine(
+    (group) => group.sandboxMode !== "shared" || group.sandboxes.length > 0,
+    { path: ["sandboxes"], message: "Set up the sandbox they share." }
+  )
 
 export type GroupChatInsert = z.infer<typeof groupChatInsertSchema>
 
@@ -467,13 +581,24 @@ export const groupVotes = pgTable(
 
 export type GroupVote = typeof groupVotes.$inferSelect
 
-export const botsRelations = relations(bots, ({ many }) => ({
+export const botsRelations = relations(bots, ({ many, one }) => ({
   memberships: many(chatMembers),
+  sandbox: one(sandboxes),
 }))
 
 export const chatsRelations = relations(chats, ({ many }) => ({
   members: many(chatMembers),
   roles: many(groupRoles),
+  sandboxes: many(sandboxes),
+}))
+
+export const sandboxesRelations = relations(sandboxes, ({ one, many }) => ({
+  bot: one(bots, { fields: [sandboxes.botId], references: [bots.id] }),
+  group: one(chats, {
+    fields: [sandboxes.groupChatId],
+    references: [chats.id],
+  }),
+  members: many(chatMembers),
 }))
 
 export const groupRolesRelations = relations(groupRoles, ({ one }) => ({
@@ -486,6 +611,10 @@ export const chatMembersRelations = relations(chatMembers, ({ one }) => ({
   role: one(groupRoles, {
     fields: [chatMembers.roleId],
     references: [groupRoles.id],
+  }),
+  sandbox: one(sandboxes, {
+    fields: [chatMembers.sandboxId],
+    references: [sandboxes.id],
   }),
 }))
 

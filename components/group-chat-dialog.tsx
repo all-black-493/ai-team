@@ -4,8 +4,16 @@ import { Suspense, use, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { formatDistanceToNowStrict } from "date-fns"
-import { Trash2Icon } from "lucide-react"
-import { Controller, useForm, useWatch } from "react-hook-form"
+import { PlusIcon, Trash2Icon, XIcon } from "lucide-react"
+import { nanoid } from "nanoid"
+import {
+  Controller,
+  useFieldArray,
+  useForm,
+  useWatch,
+  type Control,
+  type UseFormSetValue,
+} from "react-hook-form"
 
 import {
   createGroupChat,
@@ -15,6 +23,7 @@ import {
 import { MessageResponse } from "@/components/ai-elements/message"
 import { ChatAvatar } from "@/components/chat-avatar"
 import { RoleBadge } from "@/components/role-badge"
+import { OsSelect, SizeToggle } from "@/components/sandbox-pickers"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -69,6 +78,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "@/components/ui/toast"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { tally } from "@/chats/collaboration"
 import type { GroupOverview } from "@/chats/queries"
 import { groupChatInsertSchema, type GroupChatInsert } from "@/db/schema"
@@ -82,6 +92,19 @@ import {
   messageRef,
   type BuiltInRole,
 } from "@/lib/governance"
+import {
+  DEFAULT_SANDBOX_OS,
+  SANDBOX_SIZES,
+  type SandboxOs,
+} from "@/lib/sandbox-os"
+import {
+  MAX_SHARED_SANDBOXES,
+  OWN_SANDBOX,
+  SANDBOX_MODES,
+  SANDBOX_MODE_IDS,
+  sharedSandboxName,
+  type SandboxMode,
+} from "@/lib/sandbox-plan"
 import type { UserBot } from "@/queries/bot"
 
 // What the edit dialog reads: the group, and its bots with their roles.
@@ -89,14 +112,37 @@ import type { UserBot } from "@/queries/bot"
 export type EditableGroup = {
   id: string
   name: string
+  sandboxMode: SandboxMode
+  // The sandboxes its bots share.
+  sandboxes: {
+    id: string
+    name: string
+    os: SandboxOs
+    cpu: number
+    memory: number
+    disk: number
+  }[]
   members: {
     id: string
     name: string
     avatar: string
     roleId: string | null
     groupOwned: boolean
+    // The shared sandbox it works in, or null for its own.
+    sandboxId: string | null
   }[]
 }
+
+type SharedDraft = GroupChatInsert["sandboxes"][number]
+
+const newShared = (index: number): SharedDraft => ({
+  key: `new-${nanoid(8)}`,
+  name: sharedSandboxName(index),
+  os: DEFAULT_SANDBOX_OS,
+  cpu: SANDBOX_SIZES.small.cpu,
+  memory: SANDBOX_SIZES.small.memory,
+  disk: SANDBOX_SIZES.small.disk,
+})
 
 type RoleOption = { value: string; label: string }
 
@@ -154,13 +200,13 @@ export function GroupChatDialog({
   return (
     <Dialog open={isOpen} onOpenChange={setOpen}>
       {!controlled && trigger && <DialogTrigger render={trigger} />}
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{group ? "Edit group" : "New group chat"}</DialogTitle>
           <DialogDescription>
             {group
-              ? "Change its name, who's in it, and their roles."
-              : "Name the group and pick which bots are in it."}
+              ? "Change its name, who's in it, their roles and sandboxes."
+              : "Name the group, pick its bots and where they work."}
           </DialogDescription>
         </DialogHeader>
         {group && overview ? (
@@ -233,9 +279,56 @@ function GroupChatForm({
           member.roleId ?? defaultRole,
         ]) ?? []
       ),
+      sandboxMode: group?.sandboxMode ?? "separate",
+      sandboxes:
+        group?.sandboxes.map(({ id, ...sandbox }) => ({
+          key: id,
+          ...sandbox,
+        })) ?? [],
+      placement: Object.fromEntries(
+        group?.members
+          .filter((member) => !member.groupOwned)
+          .map((member) => [member.id, member.sandboxId ?? OWN_SANDBOX]) ?? []
+      ),
     },
   })
   const roles = useWatch({ control: form.control, name: "roles" })
+  const placement = useWatch({ control: form.control, name: "placement" })
+  const sandboxMode = useWatch({ control: form.control, name: "sandboxMode" })
+  const sharedDrafts = useWatch({ control: form.control, name: "sandboxes" })
+  const shared = useFieldArray({ control: form.control, name: "sandboxes" })
+
+  function place(botId: string, key: string | undefined) {
+    const next = { ...placement }
+    if (key) next[botId] = key
+    else delete next[botId]
+    form.setValue("placement", next, { shouldDirty: true })
+  }
+
+  function setMode(mode: SandboxMode) {
+    form.setValue("sandboxMode", mode, {
+      shouldDirty: true,
+      shouldValidate: true,
+    })
+    if (mode !== "separate" && shared.fields.length === 0) {
+      shared.append(newShared(0))
+    }
+  }
+
+  function removeShared(index: number) {
+    const key = sharedDrafts[index]?.key
+    shared.remove(index)
+    form.setValue(
+      "placement",
+      Object.fromEntries(
+        Object.entries(placement).map(([botId, at]) => [
+          botId,
+          at === key ? OWN_SANDBOX : at,
+        ])
+      ),
+      { shouldDirty: true }
+    )
+  }
 
   function setRole(botId: string, role: string | undefined) {
     const next = { ...roles }
@@ -247,12 +340,20 @@ function GroupChatForm({
   async function onSubmit(values: GroupChatInsert) {
     try {
       if (group) {
-        await updateGroupChat(group.id, values)
-        toast.add({
-          title: "Changes saved",
-          description: `${values.name.trim()} is up to date.`,
-          type: "success",
-        })
+        const { resizeError } = await updateGroupChat(group.id, values)
+        toast.add(
+          resizeError
+            ? {
+                title: "Saved, but a sandbox wasn't resized",
+                description: resizeError,
+                type: "warning",
+              }
+            : {
+                title: "Changes saved",
+                description: `${values.name.trim()} is up to date.`,
+                type: "success",
+              }
+        )
         onDone()
       } else {
         const chat = await createGroupChat(values)
@@ -294,6 +395,43 @@ function GroupChatForm({
       <SelectContent>
         <SelectGroup>
           {options.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  )
+
+  const placeOptions = [
+    { value: OWN_SANDBOX, label: "Own sandbox" },
+    ...sharedDrafts.map((draft, index) => ({
+      value: draft.key,
+      label: draft.name.trim() || sharedSandboxName(index),
+    })),
+  ]
+
+  const placeSelect = (botId: string, botName: string) => (
+    <Select
+      items={placeOptions}
+      value={
+        placeOptions.some((option) => option.value === placement[botId])
+          ? placement[botId]
+          : OWN_SANDBOX
+      }
+      onValueChange={(next) => place(botId, next as string)}
+    >
+      <SelectTrigger
+        size="sm"
+        aria-label={`${botName}'s sandbox`}
+        className="w-44"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          {placeOptions.map((option) => (
             <SelectItem key={option.value} value={option.value}>
               {option.label}
             </SelectItem>
@@ -365,8 +503,12 @@ function GroupChatForm({
                               ? [...field.value, bot.id]
                               : field.value.filter((botId) => botId !== bot.id)
                           )
-                          // A bot that leaves the group leaves its role.
-                          if (!next) setRole(bot.id, undefined)
+                          // A bot that leaves the group leaves its role
+                          // and its place.
+                          if (!next) {
+                            setRole(bot.id, undefined)
+                            place(bot.id, undefined)
+                          }
                         }}
                       />
                       <FieldLabel
@@ -379,6 +521,9 @@ function GroupChatForm({
                         />
                         {bot.name}
                       </FieldLabel>
+                      {checked &&
+                        sandboxMode === "custom" &&
+                        placeSelect(bot.id, bot.name)}
                       {checked && roleSelect(bot.id, bot.name)}
                     </Field>
                   )
@@ -418,6 +563,65 @@ function GroupChatForm({
             </FieldSet>
           )}
         />
+        <FieldSet>
+          <FieldLegend variant="label">Sandboxes</FieldLegend>
+          <Field data-invalid={Boolean(form.formState.errors.sandboxes)}>
+            <ToggleGroup
+              value={[sandboxMode]}
+              onValueChange={(next) => {
+                const mode = SANDBOX_MODE_IDS.find((id) => id === next[0])
+                if (mode) setMode(mode)
+              }}
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label="How the bots use sandboxes"
+            >
+              {SANDBOX_MODE_IDS.map((mode) => (
+                <ToggleGroupItem key={mode} value={mode}>
+                  {SANDBOX_MODES[mode]}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            {form.formState.errors.sandboxes?.message && (
+              <FieldError
+                errors={[{ message: form.formState.errors.sandboxes.message }]}
+              />
+            )}
+          </Field>
+          {sandboxMode !== "separate" &&
+            shared.fields
+              .slice(0, sandboxMode === "shared" ? 1 : undefined)
+              .map((draft, index) => (
+                <SharedSandboxRow
+                  key={draft.id}
+                  index={index}
+                  control={form.control}
+                  setValue={form.setValue}
+                  original={group?.sandboxes.find(
+                    (sandbox) => sandbox.id === sharedDrafts[index]?.key
+                  )}
+                  onRemove={
+                    sandboxMode === "custom"
+                      ? () => removeShared(index)
+                      : undefined
+                  }
+                />
+              ))}
+          {sandboxMode === "custom" &&
+            shared.fields.length < MAX_SHARED_SANDBOXES && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="self-start"
+                onClick={() => shared.append(newShared(shared.fields.length))}
+              >
+                <PlusIcon data-icon="inline-start" />
+                Add a shared sandbox
+              </Button>
+            )}
+        </FieldSet>
       </FieldGroup>
       <DialogFooter>
         {group && <DeleteGroupButton group={group} />}
@@ -430,6 +634,96 @@ function GroupChatForm({
         </Button>
       </DialogFooter>
     </form>
+  )
+}
+
+// One shared sandbox: its name, system and size. A sandbox that already
+// exists is replaced, files and all, when its system changes.
+function SharedSandboxRow({
+  index,
+  control,
+  setValue,
+  original,
+  onRemove,
+}: {
+  index: number
+  control: Control<GroupChatInsert>
+  setValue: UseFormSetValue<GroupChatInsert>
+  original?: EditableGroup["sandboxes"][number]
+  onRemove?: () => void
+}) {
+  const [os, cpu, memory, disk] = useWatch({
+    control,
+    name: [
+      `sandboxes.${index}.os`,
+      `sandboxes.${index}.cpu`,
+      `sandboxes.${index}.memory`,
+      `sandboxes.${index}.disk`,
+    ],
+  })
+  return (
+    <Controller
+      name={`sandboxes.${index}.name`}
+      control={control}
+      render={({ field, fieldState }) => (
+        <Field data-invalid={fieldState.invalid}>
+          <Field orientation="horizontal" className="flex-wrap">
+            <Input
+              {...field}
+              aria-label="Sandbox name"
+              autoComplete="off"
+              className="h-7 min-w-32 flex-1"
+              aria-invalid={fieldState.invalid}
+            />
+            <OsSelect
+              value={os ?? DEFAULT_SANDBOX_OS}
+              onChange={(next) =>
+                setValue(`sandboxes.${index}.os`, next, { shouldDirty: true })
+              }
+              label={`${field.value || "Sandbox"}'s operating system`}
+              className="h-7 w-36"
+            />
+            <SizeToggle
+              compact
+              label={`${field.value || "Sandbox"}'s memory`}
+              value={{
+                cpu: cpu ?? SANDBOX_SIZES.small.cpu,
+                memory: memory ?? SANDBOX_SIZES.small.memory,
+                disk: disk ?? SANDBOX_SIZES.small.disk,
+              }}
+              onChange={(size) => {
+                setValue(`sandboxes.${index}.cpu`, size.cpu, {
+                  shouldDirty: true,
+                })
+                setValue(`sandboxes.${index}.memory`, size.memory, {
+                  shouldDirty: true,
+                })
+                setValue(`sandboxes.${index}.disk`, size.disk, {
+                  shouldDirty: true,
+                })
+              }}
+            />
+            {onRemove && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Remove ${field.value || "this sandbox"}`}
+                onClick={onRemove}
+              >
+                <XIcon />
+              </Button>
+            )}
+          </Field>
+          {original && os && original.os !== os && (
+            <FieldDescription>
+              Switching its system replaces it, and its files are lost.
+            </FieldDescription>
+          )}
+          {fieldState.invalid && <FieldError errors={[fieldState.error]} />}
+        </Field>
+      )}
+    />
   )
 }
 

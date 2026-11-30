@@ -46,6 +46,9 @@
     --color-chart-3: var(--chart-3);
     --color-chart-2: var(--chart-2);
     --color-chart-1: var(--chart-1);
+    --color-usage: var(--usage);
+    --color-usage-track: var(--usage-track);
+    --color-warning: var(--warning);
     --color-ring: var(--ring);
     --color-input: var(--input);
     --color-border: var(--border);
@@ -101,6 +104,11 @@
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
+    /* Sandbox usage meters and trends: the focus blue on a lighter step of
+       itself, turning warning yellow, then danger red, as a sandbox fills. */
+    --usage: #268be3;
+    --usage-track: color-mix(in oklab, #268be3 18%, transparent);
+    --warning: #ddb308;
     --radius: 0.5rem; /* 8px cards, ~6px controls */
     --sidebar: #fcfaf8;
     --sidebar-foreground: #2e2b29;
@@ -139,6 +147,9 @@
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
+    --usage: #299bff;
+    --usage-track: color-mix(in oklab, #299bff 24%, transparent);
+    --warning: #f4c406;
     --sidebar: #252523;
     --sidebar-foreground: #f4f0eb;
     --sidebar-primary: #fafafa;

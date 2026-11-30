@@ -24,6 +24,17 @@ export const AGENT_ACTIONS = [
   "smile",
   "watch",
   "clap",
+  "listen",
+  "count",
+  "search",
+  "peek",
+  "run",
+  "rps",
+  "rock",
+  "paper",
+  "scissors",
+  "balance",
+  "strain",
 ] as const
 
 export type AgentAction = (typeof AGENT_ACTIONS)[number]

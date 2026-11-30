@@ -57,11 +57,12 @@ export default async function Page({
     </div>
   )
 
-  // Each bot with a sandbox has a desktop the panel can show; the panel
-  // floats over the header and the thread, and opens when a bot uses it.
-  // Keyed by chat, so another chat starts with its own.
+  // Each bot working in a Debian sandbox has a desktop the panel can show
+  // (bots sharing a sandbox share it); the panel floats over the header and
+  // the thread, and opens when a bot uses it. Keyed by chat, so another chat
+  // starts with its own.
   const desktops = chat.members
-    .filter((member) => member.hasSandbox)
+    .filter((member) => member.sandbox?.desktop)
     .map(({ id, name }) => ({ id, name }))
   if (desktops.length === 0) return content
 

@@ -76,6 +76,11 @@ import {
 import { createMemoryTools, type TurnRef } from "@/trigger/memory-tools"
 import { languageModel, modelProviderOptions } from "@/trigger/models"
 import { botPrompt, cueFor, groupInstructions } from "@/trigger/prompt"
+import {
+  createTeamTools,
+  describeTeam,
+  sandboxPrompt,
+} from "@/trigger/team-tools"
 import { createChatBotTools } from "@/trigger/tools"
 
 export type { BotMessageMetadata, BotUIMessage } from "@/trigger/context"
@@ -101,7 +106,12 @@ function resolveTurn(
   const author = last && metadataOf(last)?.botId
   const isMember = (botId: string | null | undefined) =>
     Boolean(botId) && state.members.some((member) => member.id === botId)
-  if (answeredApprovals(last) && author && isMember(author)) {
+  // The user's answers to approvals come with no bot picked. The tools hook
+  // can run before they reach the history, when the last message still
+  // waits on them, and the turn is that bot's either way.
+  const approving =
+    answeredApprovals(last) || (!clientData?.botId && awaitsApproval(last))
+  if (approving && author && isMember(author)) {
     return { botId: author, pending: { kind: "approval", botId: author } }
   }
   if (clientData?.auto) {
@@ -217,7 +227,7 @@ async function prepare(chatId: string, clientData: ClientData) {
     userId: state.userId,
     chatId,
     botId: member?.id ?? resolved.botId ?? "",
-    sandboxId: member?.sandboxId,
+    sandboxId: member?.sandbox?.daytonaId,
   })
   const names = new Map(state.members.map((other) => [other.id, other.name]))
   const botId = member?.id ?? resolved.botId
@@ -295,12 +305,10 @@ export const botChat = chat.agent({
           }),
         }
       : {}
+    const owner = { userId: state.userId, botId }
     const sandboxTools: ToolSet =
-      member?.sandboxId && (direct || can(member, "use_sandbox"))
-        ? createChatBotTools(chatId, resolved.botId, {
-            userId: state.userId,
-            botId,
-          })
+      member?.sandbox && (direct || can(member, "use_sandbox"))
+        ? createChatBotTools(chatId, resolved.botId, member.sandbox, owner)
         : {}
     if (direct || !member) {
       return governTools({ ...sandboxTools, ...memoryTools }, execution)
@@ -327,8 +335,20 @@ export const botChat = chat.agent({
       others.length > 0
         ? { [HANDOFF_TOOL]: createHandoffTool(others) }
         : {}
+    // Moving files between the group's sandboxes, and reaching each
+    // other's servers, goes with the bot's own sandbox tools.
+    const teamTools: ToolSet =
+      Object.keys(sandboxTools).length > 0
+        ? createTeamTools({ state, bot: member, owner })
+        : {}
     return governTools(
-      { ...sandboxTools, ...memoryTools, ...groupTools, ...handoff } as ToolSet,
+      {
+        ...sandboxTools,
+        ...teamTools,
+        ...memoryTools,
+        ...groupTools,
+        ...handoff,
+      } as ToolSet,
       execution
     )
   },
@@ -410,7 +430,6 @@ export const botChat = chat.agent({
     const member = state.members.find((member) => member.id === bot.id)
     const group = state.kind === "group" && member !== undefined
     const pending = resolved.pending
-    const hasSandbox = Boolean(bot.sandboxId)
     const names = new Map(state.members.map((other) => [other.id, other.name]))
     const { execution, budget, summary } = entry
     // The tools hook can run before the newest messages reach the history,
@@ -505,8 +524,11 @@ export const botChat = chat.agent({
                   `- ${note.key} (${note.category}, v${note.version}): ${note.content}`
               )
               .join("\n") || undefined,
-          sandbox: hasSandbox,
-          noSandbox: !hasSandbox,
+          ...sandboxPrompt(group ? state : null, bot),
+          teamSandboxes:
+            group && bot.sandbox && can(member, "use_sandbox")
+              ? describeTeam(state, bot.id)
+              : undefined,
           knowledgeAccess:
             entry.collections
               .map((collection) => `"${collection.name}"`)

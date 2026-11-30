@@ -226,6 +226,14 @@ const EVENTS: Record<string, EventOf> = {
     category: "changed",
     title: "Amended the constitution",
   }),
+  send_files: (input) => ({
+    category: "did",
+    title: `Sent ${text(input, "path")} to ${text(input, "to")}'s sandbox`,
+  }),
+  fetch_files: (input) => ({
+    category: "did",
+    title: `Fetched ${text(input, "path")} from ${text(input, "from")}'s sandbox`,
+  }),
   update_group_memory: () => ({
     category: "changed",
     title: "Updated the shared memory",
@@ -519,6 +527,10 @@ const TOOL_GROUPS: [string, string[]][] = [
       "keyboard_type",
       "keyboard_press",
     ],
+  ],
+  [
+    "sandbox transfer",
+    ["team_sandboxes", "send_files", "fetch_files", "teammate_url"],
   ],
   ["knowledge search", ["search_knowledge"]],
 ]
