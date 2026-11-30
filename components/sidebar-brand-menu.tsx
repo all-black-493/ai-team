@@ -1,15 +1,17 @@
 "use client"
 
-import { useState } from "react"
+import { Suspense, use, useState } from "react"
 import {
   BotIcon,
   ChevronDownIcon,
   CirclePlusIcon,
   GaugeIcon,
+  GitBranchIcon,
   UsersIcon,
 } from "lucide-react"
 
 import { BotDialog } from "@/components/bot-dialog"
+import { GithubDialog } from "@/components/github-dialog"
 import { GroupChatDialog } from "@/components/group-chat-dialog"
 import { SettingsDialog } from "@/components/settings-dialog"
 import {
@@ -23,6 +25,7 @@ import {
 import { SidebarMenuButton, useSidebar } from "@/components/ui/sidebar"
 import type { Limits } from "@/lib/budget"
 import type { UserBot } from "@/queries/bot"
+import type { GithubStatus } from "@/queries/github"
 
 // Arena's wordmark menu: the brand opens a menu of create actions. The
 // dialogs sit beside the menu, not inside it, so they stay open after the
@@ -30,11 +33,14 @@ import type { UserBot } from "@/queries/bot"
 export function SidebarBrandMenu({
   bots,
   settings,
+  github,
 }: {
   bots: Promise<UserBot[]>
   settings: Promise<Limits | null>
+  github: Promise<GithubStatus | null>
 }) {
   const [botDialogOpen, setBotDialogOpen] = useState(false)
+  const [githubOpen, setGithubOpen] = useState(false)
   const [groupDialogOpen, setGroupDialogOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const { isMobile, state } = useSidebar()
@@ -68,6 +74,10 @@ export function SidebarBrandMenu({
               <GaugeIcon />
               Limits and approvals
             </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setGithubOpen(true)}>
+              <GitBranchIcon />
+              GitHub
+            </DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -82,6 +92,26 @@ export function SidebarBrandMenu({
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
       />
+      {githubOpen && (
+        <Suspense>
+          <GithubMenuDialog
+            github={github}
+            open={githubOpen}
+            onOpenChange={setGithubOpen}
+          />
+        </Suspense>
+      )}
     </>
   )
+}
+
+function GithubMenuDialog({
+  github,
+  ...props
+}: {
+  github: Promise<GithubStatus | null>
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  return <GithubDialog status={use(github)} {...props} />
 }

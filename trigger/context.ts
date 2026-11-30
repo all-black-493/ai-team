@@ -24,6 +24,8 @@ export type BotMessageMetadata = {
   contextTokens?: number
   usage?: LanguageModelUsage
   replyTo?: string
+  // A message an automation sent for the user (trigger/automations.ts).
+  automation?: { id: string; name: string }
 }
 
 export type BotUIMessage = UIMessage<BotMessageMetadata>

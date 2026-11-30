@@ -234,6 +234,10 @@ const EVENTS: Record<string, EventOf> = {
     category: "did",
     title: `Fetched ${text(input, "path")} from ${text(input, "from")}'s sandbox`,
   }),
+  open_pull_request: (input) => ({
+    category: "did",
+    title: `Opened a pull request: ${text(input, "title")}`,
+  }),
   update_group_memory: () => ({
     category: "changed",
     title: "Updated the shared memory",
@@ -425,6 +429,11 @@ export function approvalPolicy(limits: Limits, mode: "ask" | "refuse") {
         return gate("approveFileDeletes", `Delete ${text(input, "path")}`)
       case "git_push":
         return gate("approveCodePushes", `Push ${text(input, "path")}`)
+      case "open_pull_request":
+        return gate(
+          "approveCodePushes",
+          `Open a pull request: ${text(input, "title")}`
+        )
       case "run_command":
       case "run_code": {
         const source = text(input, toolName === "run_code" ? "code" : "command")
@@ -513,6 +522,7 @@ const TOOL_GROUPS: [string, string[]][] = [
       "git_checkout",
       "git_pull",
       "git_push",
+      "open_pull_request",
     ],
   ],
   [

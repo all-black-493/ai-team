@@ -75,6 +75,16 @@ export const botPrompt = prompts.define({
     sharedParts: z.string().optional(),
     ownSandbox: z.boolean().optional(),
     teamSandboxes: z.string().optional(),
+    // The GitHub repository the chat works on: its name, where it's cloned,
+    // the chat's branch and the base it's from, whether the user connected
+    // GitHub (to push and open pull requests), and the open pull request.
+    workspace: z.string().optional(),
+    workspacePath: z.string().optional(),
+    workBranch: z.string().optional(),
+    baseBranch: z.string().optional(),
+    github: z.boolean().optional(),
+    noGithub: z.boolean().optional(),
+    pullRequest: z.string().optional(),
     // Notes from the bot's memory that match the latest message.
     memories: z.string().optional(),
     // The knowledge collections the bot may read, passages matching the
@@ -249,7 +259,16 @@ Each bot here works in one of these sandboxes:
 
 - Bots in other sandboxes can't see your files or running apps, and you can't see theirs.
 - send_files copies a file or folder from your sandbox into another bot's, and fetch_files copies one from theirs into yours. team_sandboxes shows who works where.
-- teammate_url gives you a link to a port a bot in another sandbox is serving, to call from your sandbox with curl, so your sandboxes can talk to each other. Agree on ports, paths and formats in the chat, and say what you sent or started.{{/teamSandboxes}}{{#noSandbox}}
+- teammate_url gives you a link to a port a bot in another sandbox is serving, to call from your sandbox with curl, so your sandboxes can talk to each other. Agree on ports, paths and formats in the chat, and say what you sent or started.{{/teamSandboxes}}{{#workspace}}
+
+## The chat's repository
+
+This chat works on the GitHub repository {{workspace}}. It's cloned in {{workspacePath}} in your sandbox, on the branch {{workBranch}}, which is this chat's own, made from {{baseBranch}}.
+
+- Do the chat's code work there, on that branch, unless the user says otherwise. Commit as you go with clear messages; the user reviews the branch's changes from the chat.{{/workspace}}{{#github}}
+- git_pull and git_push use the user's GitHub connection when you give no credentials. Push only when the user asks or the work is ready for review. open_pull_request pushes the branch and opens a pull request into {{baseBranch}}, or returns the one already open.{{/github}}{{#noGithub}}
+- The user hasn't connected GitHub, so you can't push or open a pull request. If they ask you to, tell them to connect GitHub in Settings first.{{/noGithub}}{{#pullRequest}}
+- The pull request for this branch: {{pullRequest}}{{/pullRequest}}{{#noSandbox}}
 
 ## Your tools
 

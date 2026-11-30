@@ -25,6 +25,7 @@ import {
   type PendingTurn,
 } from "@/chats/governance-data"
 import { HANDOFF_TOOL, handoffOf } from "@/chats/handoff"
+import { getWorkspace, hasGithub, workspacePrompt } from "@/chats/workspace"
 import {
   accessibleCollections,
   describeIssues,
@@ -49,6 +50,7 @@ import {
 import { db } from "@/db"
 import { chats, type AgentTurn } from "@/db/schema"
 import { budgetOf, describeScope } from "@/lib/budget"
+import type { Workspace } from "@/lib/workspace-sandbox"
 import { chooseSpeaker } from "@/trigger/autopilot"
 import { collaborationOutputs } from "@/trigger/collaboration"
 import { compactedHistory, withSummary } from "@/trigger/compaction"
@@ -208,6 +210,8 @@ type Prepared = Awaited<ReturnType<typeof startExecution>> & {
   summary?: string
   collections: Collections
   sources: SourceRegistry
+  workspace: Workspace | null
+  github: boolean
 }
 
 // Each turn's setup, made by the tools hook (which runs first) and read by
@@ -237,6 +241,10 @@ async function prepare(chatId: string, clientData: ClientData) {
         return []
       })
     : []
+  const [workspace, github] = await Promise.all([
+    getWorkspace(chatId),
+    hasGithub(state.userId),
+  ])
   const context = await compactedHistory({
     chatId,
     userId: state.userId,
@@ -255,6 +263,8 @@ async function prepare(chatId: string, clientData: ClientData) {
     turn: {},
     collections,
     sources: new SourceRegistry(),
+    workspace,
+    github,
   }
   prepared.set(chatId, entry)
   return { state, history, resolved, member, entry }
@@ -308,7 +318,13 @@ export const botChat = chat.agent({
     const owner = { userId: state.userId, botId }
     const sandboxTools: ToolSet =
       member?.sandbox && (direct || can(member, "use_sandbox"))
-        ? createChatBotTools(chatId, resolved.botId, member.sandbox, owner)
+        ? createChatBotTools(
+            chatId,
+            resolved.botId,
+            member.sandbox,
+            owner,
+            entry.workspace
+          )
         : {}
     if (direct || !member) {
       return governTools({ ...sandboxTools, ...memoryTools }, execution)
@@ -525,6 +541,9 @@ export const botChat = chat.agent({
               )
               .join("\n") || undefined,
           ...sandboxPrompt(group ? state : null, bot),
+          ...(bot.sandbox &&
+            (!group || can(member, "use_sandbox")) &&
+            workspacePrompt(entry.workspace, entry.github)),
           teamSandboxes:
             group && bot.sandbox && can(member, "use_sandbox")
               ? describeTeam(state, bot.id)

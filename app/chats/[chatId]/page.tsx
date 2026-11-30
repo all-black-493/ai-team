@@ -8,9 +8,13 @@ import {
   getChatTimeline,
   getGroupOverview,
 } from "@/chats/queries"
+import { ChatAutomations } from "@/components/chat-automations"
 import { ChatThread } from "@/components/chat-thread"
 import { DesktopPanel, DesktopPanelProvider } from "@/components/desktop-panel"
+import { WorkspaceSheet } from "@/components/workspace-sheet"
+import { getAutomations } from "@/queries/automations"
 import { getUserBots } from "@/queries/bot"
+import { getGithubStatus } from "@/queries/github"
 import { getSettings } from "@/queries/settings"
 
 export default async function Page({
@@ -29,9 +33,11 @@ export default async function Page({
   // dialog reads it, so the page doesn't wait for it.
   const bots = chat.kind === "group" ? getUserBots() : undefined
   // How a group governs itself: roles, standing, flags, tasks.
-  const [overview, budget] = await Promise.all([
+  const [overview, budget, automations, github] = await Promise.all([
     getGroupOverview(chat.id),
     getChatBudget(chat.id),
+    getAutomations(chat.id),
+    getGithubStatus(),
   ])
   // Read only once the timeline or the limits are opened.
   const timeline = getChatTimeline(chat.id)
@@ -53,6 +59,12 @@ export default async function Page({
         budget={budget}
         timeline={timeline}
         settings={settings}
+        tools={
+          <>
+            <WorkspaceSheet chat={chat} github={github} />
+            <ChatAutomations chat={chat} automations={automations} />
+          </>
+        }
       />
     </div>
   )

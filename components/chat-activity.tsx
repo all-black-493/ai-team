@@ -33,6 +33,7 @@ import {
   GitBranchIcon,
   GitCommitIcon,
   GitPullRequestArrowIcon,
+  GitPullRequestCreateIcon,
   GlobeIcon,
   HistoryIcon,
   ImageIcon,
@@ -371,6 +372,15 @@ const toolMeta: Record<string, ToolMeta> = {
     icon: GitPullRequestArrowIcon,
     verbs: ["Pushing", "Pushed", "Failed to push"],
     subject: (input) => field(input, "path"),
+  },
+  open_pull_request: {
+    icon: GitPullRequestCreateIcon,
+    verbs: [
+      "Opening a pull request:",
+      "Opened a pull request:",
+      "Failed to open a pull request:",
+    ],
+    subject: (input) => field(input, "title"),
   },
   code_symbols: {
     icon: BracesIcon,

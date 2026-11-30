@@ -48,7 +48,7 @@ export function SandboxSheet({ chat }: { chat: ChatWithBot }) {
       >
         <CpuIcon />
       </SheetTrigger>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-md">
+      <SheetContent className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-md">
         <SheetHeader>
           <SheetTitle>Sandboxes</SheetTitle>
         </SheetHeader>

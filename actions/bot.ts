@@ -23,6 +23,7 @@ import {
   resizeSandbox,
   specOf,
 } from "@/lib/sandbox"
+import { dropChatSchedules } from "@/lib/automation-schedules"
 
 // Server Function arguments come straight from the client.
 const botIdSchema = z.string().min(1)
@@ -221,6 +222,22 @@ export async function deleteBot(botId: string) {
   }
 
   const id = botIdSchema.parse(botId)
+
+  const direct = await db
+    .select({ id: chats.id })
+    .from(chats)
+    .innerJoin(chatMembers, eq(chatMembers.chatId, chats.id))
+    .where(
+      and(
+        eq(chats.userId, userId),
+        eq(chats.kind, "direct"),
+        eq(chatMembers.botId, id)
+      )
+    )
+  await dropChatSchedules(
+    direct.map((chat) => chat.id),
+    userId
+  )
 
   await db.transaction(async (tx) => {
     // A direct chat is only ever with this bot, so it goes too. Delete it

@@ -3,14 +3,25 @@ import type { Sandbox } from "@daytona/sdk"
 import { tool } from "ai"
 import { z } from "zod"
 
+import { eq } from "drizzle-orm"
+
 import { getChatBot } from "@/chats/bot"
 import type { WorkSandbox } from "@/chats/sandboxes"
+import { db } from "@/db"
+import { chats } from "@/db/schema"
+import { githubToken, openPullRequest } from "@/lib/github"
 import {
   getStartedSandbox,
   startDesktop,
   type SandboxOwner,
 } from "@/lib/sandbox"
 import { SANDBOX_OS } from "@/lib/sandbox-os"
+import {
+  ensureWorkspace,
+  pushWorkspace,
+  repositoryOf,
+  type Workspace,
+} from "@/lib/workspace-sandbox"
 
 type BotSandbox = {
   getBot: () => Promise<{ name: string }>
@@ -126,8 +137,33 @@ const gitAuth = {
   username: z
     .string()
     .optional()
-    .describe("For a private remote, with a token as the password."),
+    .describe(
+      "For a private remote, with a token as the password. Leave both out for GitHub when the user has connected it."
+    ),
   password: z.string().optional(),
+}
+
+const isGithub = (url: string) =>
+  /^(https?:\/\/)?([^@/]+@)?(www\.)?github\.com[/:]/i.test(url.trim())
+
+// The credentials a git call uses: the ones the bot gave, or for a GitHub
+// remote the user's GitHub connection, if they made one.
+async function gitCredentials(
+  owner: SandboxOwner | undefined,
+  remote: () => Promise<string>,
+  given: { username?: string; password?: string }
+) {
+  if (given.password) return given
+  if (!owner?.userId || !isGithub(await remote().catch(() => ""))) return given
+  const token = await githubToken(owner.userId)
+  return token ? { username: "x-access-token", password: token } : given
+}
+
+async function remoteOf(sandbox: Sandbox, path: string) {
+  const { result } = await sandbox.process.executeCommand(
+    `git -C ${shellQuote(path)} remote get-url origin`
+  )
+  return result.trim()
 }
 
 // Everything a bot can do in its Daytona sandbox: commands, code, files,
@@ -481,8 +517,13 @@ function sandboxTools({ getBot, getSandbox, owner }: BotSandbox) {
         branch: z.string().optional(),
         ...gitAuth,
       }),
-      execute: async ({ url, path, branch, username, password }) => {
+      execute: async ({ url, path, branch, ...given }) => {
         const sandbox = await getSandbox()
+        const { username, password } = await gitCredentials(
+          owner,
+          async () => url,
+          given
+        )
         await sandbox.git.clone(
           url,
           path,
@@ -571,8 +612,13 @@ function sandboxTools({ getBot, getSandbox, owner }: BotSandbox) {
     git_pull: tool({
       description: "Pull changes from a repository's remote.",
       inputSchema: z.object({ path: z.string(), ...gitAuth }),
-      execute: async ({ path, username, password }) => {
+      execute: async ({ path, ...given }) => {
         const sandbox = await getSandbox()
+        const { username, password } = await gitCredentials(
+          owner,
+          () => remoteOf(sandbox, path),
+          given
+        )
         await sandbox.git.pull(path, username, password)
         return { pulled: path }
       },
@@ -581,8 +627,13 @@ function sandboxTools({ getBot, getSandbox, owner }: BotSandbox) {
     git_push: tool({
       description: "Push a repository's commits to its remote.",
       inputSchema: z.object({ path: z.string(), ...gitAuth }),
-      execute: async ({ path, username, password }) => {
+      execute: async ({ path, ...given }) => {
         const sandbox = await getSandbox()
+        const { username, password } = await gitCredentials(
+          owner,
+          () => remoteOf(sandbox, path),
+          given
+        )
         await sandbox.git.push(path, username, password)
         return { pushed: path }
       },
@@ -830,21 +881,74 @@ export function createChatBotTools(
   chatId: string,
   botId: string | undefined,
   sandbox: WorkSandbox,
-  owner: SandboxOwner = {}
+  owner: SandboxOwner = {},
+  workspace: Workspace | null = null
 ) {
   let bot: ReturnType<typeof getChatBot> | undefined
   let started: Promise<Sandbox> | undefined
   const getBot = () => (bot ??= getChatBot(chatId, botId))
-  return createBotTools({
-    owner,
-    getBot,
-    desktop: SANDBOX_OS[sandbox.os].desktop,
-    getSandbox: () => {
-      started ??= getStartedSandbox(sandbox.daytonaId, owner).catch((error) => {
+  // The chat's repository is cloned the first time a turn uses the
+  // sandbox. A failure leaves it for the bot to clone itself.
+  const prepare = async (box: Sandbox) => {
+    if (!workspace) return box
+    await ensureWorkspace(box, workspace, {
+      token: await githubToken(owner.userId),
+      author: (await getBot()).name,
+    }).catch((error) => console.error("Couldn't set up the workspace", error))
+    return box
+  }
+  const getSandbox = () => {
+    started ??= getStartedSandbox(sandbox.daytonaId, owner)
+      .then(prepare)
+      .catch((error) => {
         started = undefined
         throw error
       })
-      return started
-    },
+    return started
+  }
+  const tools = createBotTools({
+    owner,
+    getBot,
+    desktop: SANDBOX_OS[sandbox.os].desktop,
+    getSandbox,
   })
+  if (!workspace) return tools
+  return {
+    ...tools,
+    open_pull_request: tool({
+      description:
+        "Push this chat's branch and open a pull request for it on GitHub, or get the one already open.",
+      inputSchema: z.object({
+        title: z.string().min(1).max(200),
+        body: z
+          .string()
+          .max(20_000)
+          .optional()
+          .describe("What changed and why, in Markdown."),
+      }),
+      execute: async ({ title, body }) => {
+        const token = await githubToken(owner.userId)
+        if (!token) {
+          throw new Error(
+            "The user hasn't connected GitHub. Ask them to connect it in Settings."
+          )
+        }
+        await pushWorkspace(await getSandbox(), workspace, token)
+        const repository = repositoryOf(workspace)
+        const pullRequest = await openPullRequest(token, {
+          owner: repository.owner,
+          repo: repository.repo,
+          head: workspace.workBranch,
+          base: workspace.baseBranch,
+          title,
+          body,
+        })
+        await db
+          .update(chats)
+          .set({ pullRequestUrl: pullRequest.url })
+          .where(eq(chats.id, chatId))
+        return pullRequest
+      },
+    }),
+  }
 }

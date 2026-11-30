@@ -59,6 +59,7 @@ import {
   sandboxPrompt,
 } from "@/trigger/team-tools"
 import { createChatBotTools } from "@/trigger/tools"
+import { getWorkspace, hasGithub, workspacePrompt } from "@/chats/workspace"
 
 // What a turn's bots at work share: the summary of the conversation before
 // what they're shown, and the turn their memory lookups count towards.
@@ -182,9 +183,13 @@ async function work({
     const record = await getChatBot(state.id, bot.id)
     own = execution.child(bot.id, record.sandbox?.daytonaId)
     const owner = { userId: state.userId, botId: bot.id }
+    const [workspace, github] = await Promise.all([
+      getWorkspace(state.id),
+      hasGithub(state.userId),
+    ])
     const sandboxTools: ToolSet =
       record.sandbox && can(bot, "use_sandbox")
-        ? createChatBotTools(state.id, bot.id, record.sandbox, owner)
+        ? createChatBotTools(state.id, bot.id, record.sandbox, owner, workspace)
         : {}
     const placed = { id: bot.id, name: bot.name, sandbox: record.sandbox }
     const given: ToolSet = {
@@ -240,7 +245,10 @@ async function work({
       assignment: assignment.brief,
       delegatedTask: Boolean(taskId),
       ...(hasSandbox
-        ? sandboxPrompt(state, placed)
+        ? {
+            ...sandboxPrompt(state, placed),
+            ...workspacePrompt(workspace, github),
+          }
         : { noSandbox: !record.sandbox }),
       teamSandboxes: hasSandbox ? describeTeam(state, bot.id) : undefined,
       knowledgeAccess:

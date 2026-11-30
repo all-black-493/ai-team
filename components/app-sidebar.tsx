@@ -4,6 +4,7 @@ import { Show, SignInButton, SignUpButton, UserButton } from "@clerk/nextjs"
 import { formatDistanceToNowStrict } from "date-fns"
 import {
   BotIcon,
+  CalendarClockIcon,
   ChartColumnIcon,
   LibraryIcon,
   LogInIcon,
@@ -32,6 +33,7 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar"
 import { getUserBots, getUserChats } from "@/queries/bot"
+import { getGithubStatus } from "@/queries/github"
 import { getSettings } from "@/queries/settings"
 
 // The DESIGN.md icon rail: 49px collapsed, 240px open, canvas fill with a
@@ -41,6 +43,7 @@ export function AppSidebar() {
   // wait for it.
   const bots = getUserBots()
   const settings = getSettings()
+  const github = getGithubStatus()
 
   return (
     <Sidebar collapsible="icon">
@@ -49,7 +52,11 @@ export function AppSidebar() {
         <div className="flex items-center group-data-[collapsible=icon]:flex-col-reverse group-data-[collapsible=icon]:gap-2">
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarBrandMenu bots={bots} settings={settings} />
+              <SidebarBrandMenu
+                bots={bots}
+                settings={settings}
+                github={github}
+              />
             </SidebarMenuItem>
           </SidebarMenu>
           {/* size-8, like every SidebarMenuButton in the collapsed rail. */}
@@ -84,6 +91,15 @@ export function AppSidebar() {
               >
                 <ServerIcon />
                 <span>Sandboxes</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                render={<Link href="/automations" />}
+                tooltip="Automations"
+              >
+                <CalendarClockIcon />
+                <span>Automations</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>

@@ -34,6 +34,7 @@ import {
   specOf,
 } from "@/lib/sandbox"
 import { OWN_SANDBOX, arrangeSandboxes } from "@/lib/sandbox-plan"
+import { dropChatSchedules } from "@/lib/automation-schedules"
 
 // Server Function arguments come straight from the client.
 const chatIdSchema = z.string().min(1)
@@ -412,6 +413,7 @@ export async function deleteGroupChat(chatId: string) {
     .from(sandboxes)
     .where(and(eq(sandboxes.groupChatId, id), eq(sandboxes.userId, userId)))
   await Promise.all(own.map((row) => deleteSandbox(row.daytonaId, { userId })))
+  await dropChatSchedules([id], userId)
   const [chat] = await db
     .delete(chats)
     .where(

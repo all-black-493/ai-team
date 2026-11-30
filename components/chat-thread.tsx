@@ -21,7 +21,14 @@ import {
   type UIMessage,
   type UIMessageChunk,
 } from "ai"
-import { FileIcon, FlagIcon, PlaneIcon, ReplyIcon, XIcon } from "lucide-react"
+import {
+  CalendarClockIcon,
+  FileIcon,
+  FlagIcon,
+  PlaneIcon,
+  ReplyIcon,
+  XIcon,
+} from "lucide-react"
 
 import { setBotModel } from "@/actions/bot"
 import { recordApproval } from "@/actions/approval"
@@ -61,6 +68,7 @@ import { ChatComposer, type ComposerMessage } from "@/components/chat-composer"
 import { ChatHeader } from "@/components/chat-header"
 import { ChatTimeline } from "@/components/chat-timeline"
 import { useDesktop } from "@/components/desktop-panel"
+import { WorkingTrees } from "@/components/working-trees"
 import {
   FlagMessageDialog,
   type FlaggedMessage,
@@ -129,6 +137,9 @@ type ChatThreadProps = {
   budget: ChatBudget | null
   timeline: Promise<ChatEvent[]>
   settings: Promise<Limits | null>
+  // More header buttons, made on the server: the repository and the
+  // automations.
+  tools?: React.ReactNode
 }
 
 // A message's actions show on hover or keyboard focus, and always on touch
@@ -306,7 +317,12 @@ export function ChatThread(props: ChatThreadProps) {
   if (transcript.isLoading || transcript.error) {
     return (
       <>
-        <ChatHeader chat={chat} bots={bots} overview={overview} />
+        <ChatHeader
+          chat={chat}
+          bots={bots}
+          overview={overview}
+          actions={props.tools}
+        />
         <div className="mx-auto w-full max-w-[800px] flex-1 px-4 py-6">
           {transcript.error && (
             <p role="alert" className="text-sm text-muted-foreground">
@@ -344,6 +360,7 @@ function ChatMessages({
   budget,
   timeline,
   settings,
+  tools,
   transport,
   initialMessages,
 }: ChatThreadProps & {
@@ -854,6 +871,7 @@ function ChatMessages({
         overview={overview}
         actions={
           <>
+            {tools}
             <AgentMenu players={members.length} />
             <ChatTimeline events={timeline} bots={members} budget={budget} />
             {messages.length > 0 && (
@@ -1083,25 +1101,30 @@ function ChatMessages({
         }
         onStop={busy ? stopAnswer : undefined}
         header={
-          queued ? (
-            <ReplyBanner
-              label="Sends next"
-              author="You"
-              text={queued}
-              onCancel={() => {
-                queuedRef.current = null
-                setQueued(null)
-              }}
-            />
-          ) : (
-            replyMessage && (
-              <ReplyBanner
-                label="Replying to"
-                author={replyAuthor?.name ?? "a bot"}
-                text={textOf(replyMessage)}
-                onCancel={() => setReplyId(null)}
-              />
-            )
+          (queued || replyMessage || chat.repository) && (
+            <div className="flex w-full min-w-0 flex-col gap-1.5">
+              {chat.repository && <WorkingTrees chatId={chat.id} busy={busy} />}
+              {queued ? (
+                <ReplyBanner
+                  label="Sends next"
+                  author="You"
+                  text={queued}
+                  onCancel={() => {
+                    queuedRef.current = null
+                    setQueued(null)
+                  }}
+                />
+              ) : (
+                replyMessage && (
+                  <ReplyBanner
+                    label="Replying to"
+                    author={replyAuthor?.name ?? "a bot"}
+                    text={textOf(replyMessage)}
+                    onCancel={() => setReplyId(null)}
+                  />
+                )
+              )}
+            </div>
           )
         }
         toolbar={
@@ -1233,8 +1256,15 @@ function UserMessage({
 }) {
   const text = textOf(message)
   const files = message.parts.filter((part) => part.type === "file")
+  const automation = message.metadata?.automation
   return (
     <Message from="user" id={anchorOf(message.id)}>
+      {automation && (
+        <p className="ml-auto flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
+          <CalendarClockIcon className="size-3.5" />
+          {automation.name}
+        </p>
+      )}
       {quoted && (
         <button
           type="button"

@@ -16,7 +16,7 @@ export default async function Page() {
   const sandboxes = await getUserSandboxes()
 
   return (
-    <main className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8">
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8">
       <h1 className="font-display text-heading">Sandboxes</h1>
       {sandboxes.length === 0 ? (
         <Empty>
@@ -37,6 +37,6 @@ export default async function Page() {
           className="md:grid-cols-2"
         />
       )}
-    </main>
+    </div>
   )
 }

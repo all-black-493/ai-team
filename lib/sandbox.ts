@@ -402,6 +402,12 @@ export async function killProcess(
   if (exitCode !== 0) throw new Error(result.trim() || "It couldn't be ended")
 }
 
+// A sandbox only if it's running: looking at it doesn't wake it.
+export async function runningSandbox(sandboxId: string) {
+  const sandbox = await daytona().get(sandboxId)
+  return sandbox.state === "started" ? sandbox : null
+}
+
 // A sandbox, ready to use. An idle sandbox stops itself after a while, and a
 // stopped or archived one is started again here.
 export async function getStartedSandbox(

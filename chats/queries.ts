@@ -16,6 +16,7 @@ import {
 } from "@/db/schema"
 import { budgetOf } from "@/lib/budget"
 import { SANDBOX_OS } from "@/lib/sandbox-os"
+import { parseRepository } from "@/lib/knowledge"
 
 // One of the signed-in user's chats, or null when it doesn't exist, belongs to
 // someone else, or nobody is signed in. The user ID comes from the Clerk
@@ -31,7 +32,16 @@ export const getChat = cache(async (chatId: string) => {
   const chat = await db.query.chats.findFirst({
     where: (chats, { and, eq }) =>
       and(eq(chats.id, chatId), eq(chats.userId, userId)),
-    columns: { id: true, kind: true, name: true, sandboxMode: true },
+    columns: {
+      id: true,
+      kind: true,
+      name: true,
+      sandboxMode: true,
+      repoUrl: true,
+      baseBranch: true,
+      workBranch: true,
+      pullRequestUrl: true,
+    },
     with: {
       members: {
         orderBy: (members, { asc }) => [asc(members.joinedAt)],
@@ -70,7 +80,26 @@ export const getChat = cache(async (chatId: string) => {
   })
   if (!chat) return null
 
-  const { members: rows, sandboxes, ...rest } = chat
+  const {
+    members: rows,
+    sandboxes,
+    repoUrl,
+    baseBranch,
+    workBranch,
+    pullRequestUrl,
+    ...rest
+  } = chat
+  const parsed = repoUrl ? parseRepository(repoUrl) : null
+  const repository =
+    parsed && baseBranch && workBranch
+      ? {
+          url: repoUrl!,
+          name: `${parsed.owner}/${parsed.repo}`,
+          baseBranch,
+          workBranch,
+          pullRequestUrl,
+        }
+      : null
   const members = rows.map((membership) => {
     const {
       bot: { groupChatId, sandbox: own, ...bot },
@@ -101,6 +130,7 @@ export const getChat = cache(async (chatId: string) => {
     members,
     bot,
     sandboxes,
+    repository,
   }
 })
 

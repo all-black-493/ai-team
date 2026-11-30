@@ -45,6 +45,8 @@ import {
   KNOWLEDGE_SOURCES,
   parseRepository,
 } from "../lib/knowledge"
+import { isCron, isTimezone } from "../lib/automation"
+import { isBranchName } from "../lib/workspace"
 
 export const networkPolicy = pgEnum("network_policy", [
   "default",
@@ -126,6 +128,12 @@ export const chats = pgTable(
     autopilotTurns: integer("autopilot_turns").notNull().default(0),
     // How a group's bots are spread over sandboxes (lib/sandbox-plan.ts).
     sandboxMode: sandboxMode("sandbox_mode").notNull().default("separate"),
+    // The GitHub repository the chat works on: cloned into each sandbox its
+    // bots work in, on a branch of the chat's own made from `baseBranch`.
+    repoUrl: text("repo_url"),
+    baseBranch: text("base_branch"),
+    workBranch: text("work_branch"),
+    pullRequestUrl: text("pull_request_url"),
     lastMessagePreview: text("last_message_preview"),
     lastMessageAt: timestamp("last_message_at", { withTimezone: true })
       .notNull()
@@ -139,6 +147,51 @@ export const chats = pgTable(
 
 export type Chat = typeof chats.$inferSelect
 export type NewChat = typeof chats.$inferInsert
+
+const branch = (what: string) => (s: z.ZodString) =>
+  s
+    .trim()
+    .max(200, `Keep the ${what} under 200 characters.`)
+    .refine((value) => value === "" || isBranchName(value), {
+      message: `That isn't a branch name git accepts.`,
+    })
+
+// What a user sends to connect a repository to a chat.
+export const chatRepositorySchema = createInsertSchema(chats, {
+  repoUrl: (s) =>
+    s
+      .trim()
+      .min(1, "Paste the repository's GitHub link.")
+      .refine((value) => parseRepository(value) !== null, {
+        message: "Use a GitHub link, such as https://github.com/owner/repo.",
+      }),
+  baseBranch: branch("base branch"),
+  workBranch: branch("branch"),
+}).pick({ repoUrl: true, baseBranch: true, workBranch: true })
+
+export type ChatRepository = z.infer<typeof chatRepositorySchema>
+
+// A user's GitHub token, encrypted (lib/secrets.ts), for pushing their
+// chats' branches and opening pull requests.
+export const githubConnections = pgTable("github_connections", {
+  userId: text("user_id").primaryKey(),
+  login: text("login").notNull(),
+  token: text("token").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+})
+
+export const githubConnectionSchema = createInsertSchema(githubConnections, {
+  token: (s) =>
+    s
+      .trim()
+      .min(1, "Paste a token.")
+      .max(500, "That's longer than a GitHub token.")
+      .regex(/^\S+$/, "A token has no spaces."),
+}).pick({ token: true })
+
+export type GithubConnectionInsert = z.infer<typeof githubConnectionSchema>
 
 export const sandboxOs = pgEnum("sandbox_os", SANDBOX_OS_IDS)
 
@@ -590,6 +643,7 @@ export const chatsRelations = relations(chats, ({ many }) => ({
   members: many(chatMembers),
   roles: many(groupRoles),
   sandboxes: many(sandboxes),
+  automations: many(automations),
 }))
 
 export const sandboxesRelations = relations(sandboxes, ({ one, many }) => ({
@@ -639,6 +693,82 @@ export const messageRatings = pgTable(
 )
 
 export type MessageRating = (typeof messageRating.enumValues)[number]
+
+export const AUTOMATION_STATUSES = ["done", "failed", "skipped"] as const
+export const automationStatus = pgEnum("automation_status", AUTOMATION_STATUSES)
+
+// A message the user has a bot get on a schedule, in one of their chats,
+// run by a Trigger.dev schedule (trigger/automations.ts).
+export const automations = pgTable(
+  "automations",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => nanoid()),
+    userId: text("user_id").notNull(),
+    chatId: text("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    // The bot that answers; null for the chat's first.
+    botId: text("bot_id").references(() => bots.id, { onDelete: "set null" }),
+    name: text("name").notNull(),
+    prompt: text("prompt").notNull(),
+    cron: text("cron").notNull(),
+    timezone: text("timezone").notNull().default("UTC"),
+    enabled: boolean("enabled").notNull().default(true),
+    scheduleId: text("schedule_id"),
+    nextRunAt: timestamp("next_run_at", { withTimezone: true }),
+    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+    lastStatus: automationStatus("last_status"),
+    lastResult: text("last_result"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index("automations_user_id_idx").on(t.userId),
+    index("automations_chat_id_idx").on(t.chatId),
+  ]
+)
+
+export type Automation = typeof automations.$inferSelect
+
+export const automationInsertSchema = createInsertSchema(automations, {
+  chatId: (s) => s.min(1, "Pick a chat."),
+  name: (s) =>
+    s
+      .trim()
+      .min(1, "Name the automation.")
+      .max(60, "Keep the name under 60 characters."),
+  prompt: (s) =>
+    s
+      .trim()
+      .min(1, "Say what the bot should do.")
+      .max(4000, "Keep it under 4,000 characters."),
+  cron: (s) =>
+    s.trim().refine(isCron, {
+      message: "Use five cron fields, such as 0 9 * * 1-5.",
+    }),
+  timezone: (s) => s.refine(isTimezone, { message: "Pick a time zone." }),
+})
+  .omit({
+    id: true,
+    userId: true,
+    scheduleId: true,
+    nextRunAt: true,
+    lastRunAt: true,
+    lastStatus: true,
+    lastResult: true,
+    createdAt: true,
+  })
+  .required({ timezone: true, enabled: true })
+
+export type AutomationInsert = z.infer<typeof automationInsertSchema>
+
+export const automationsRelations = relations(automations, ({ one }) => ({
+  chat: one(chats, { fields: [automations.chatId], references: [chats.id] }),
+  bot: one(bots, { fields: [automations.botId], references: [bots.id] }),
+}))
 
 const dollarsColumn = (name: string) =>
   numeric(name, { precision: 12, scale: 6, mode: "number" })

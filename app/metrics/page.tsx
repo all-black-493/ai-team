@@ -63,7 +63,7 @@ export default async function Page() {
   const { autopilot, sandboxes, context, memory, knowledge } = metrics
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8">
       <h1 className="font-display text-heading">Last {metrics.days} days</h1>
       <div className="grid gap-6 lg:grid-cols-2">
         <Section title="Autopilot">
@@ -168,6 +168,6 @@ export default async function Page() {
           />
         </Section>
       </div>
-    </main>
+    </div>
   )
 }
